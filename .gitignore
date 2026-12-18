@@ -1,0 +1,15 @@
+# Built binaries
+/tally
+/tally.exe
+/bin/
+
+# Local settings and secrets
+.env
+.env.*
+
+# Notes for Claude, which name folders on this PC
+/CLAUDE.md
+
+# Editors
+.vscode/
+.idea/

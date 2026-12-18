@@ -1,0 +1,129 @@
+# Tally
+
+Share costs with housemates or friends, and always know who owes whom.
+
+## The problem
+
+In a shared house, the rent, electricity, Wi-Fi and groceries get paid by whoever is home with a card. Who paid what lives in a WhatsApp group and in people's heads. Nobody is quite sure what they owe, and settling up means someone sitting down with a spreadsheet.
+
+Tally keeps one shared tab per house or trip. Anyone in it adds what they paid, everyone sees their balance, and Tally works out a short list of payments that squares everyone up.
+
+## What works now
+
+- **Groups shared by a link.** No accounts: the group's ID is a 128-bit random secret, so the link is the key. Post it in the house chat.
+- **Three ways to split.** Equally (the default), by shares (rent by room size, say 2:1:1), or by exact amounts.
+- **Balances and settling up.** Everyone's balance, and suggested payments that bring them all to zero.
+- **Payments.** Record "Ali paid Mei RM585.80" and the balances follow.
+- **Safe retries.** Send an `Idempotency-Key` header and the same request is saved once, however many times it arrives.
+
+- **Kept in MySQL, or in memory.** Give it a MySQL database and the tab is kept there. Without one, everything is kept in memory and is gone when the server stops.
+
+## Run it
+
+You need Go 1.27 or later: `winget install GoLang.Go`.
+
+```powershell
+go run ./cmd/tally     # the API, at http://127.0.0.1:8080
+go test ./...          # the tests
+```
+
+That keeps everything in memory. To keep it in MySQL 8.0 or later instead, name a database in `TALLY_MYSQL_DSN`. The database must exist (`CREATE DATABASE tally`), but the server creates its tables, and updates them when a new version needs it.
+
+```powershell
+$env:TALLY_MYSQL_DSN = "tally:secret@tcp(127.0.0.1:3306)/tally"
+go run ./cmd/tally
+```
+
+The store's tests also run against MySQL 8.0 or later, when `TALLY_TEST_MYSQL_DSN` names a database kept for testing. They leave their data in it.
+
+```powershell
+$env:TALLY_TEST_MYSQL_DSN = "root:secret@tcp(127.0.0.1:3306)/tally_test"
+go test ./internal/store/
+```
+
+## Try it
+
+In PowerShell, with the server running:
+
+```powershell
+$api = "http://127.0.0.1:8080/api"
+
+# A house of three.
+$g = Invoke-RestMethod -Method Post "$api/groups" -ContentType "application/json" `
+  -Body (@{ name = "Sri Petaling house"; members = @("Jay", "Ali", "Mei") } | ConvertTo-Json)
+$jay, $ali, $mei = $g.members.id
+
+# Jay paid the electricity: split equally, RM60.80 each.
+Invoke-RestMethod -Method Post "$api/groups/$($g.id)/expenses" -ContentType "application/json" `
+  -Headers @{ "Idempotency-Key" = [guid]::NewGuid().ToString() } `
+  -Body (@{ description = "Electricity, November"; amount = "182.40"; paidBy = $jay } | ConvertTo-Json)
+
+# Mei paid the rent: Jay has the big room, so it's split 2:1:1.
+$rent = @{
+  description = "Rent, December"; amount = "2100"; paidBy = $mei
+  split = @{ type = "shares"; shares = @(
+    @{ member = $jay; units = 2 }, @{ member = $ali; units = 1 }, @{ member = $mei; units = 1 }) }
+} | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Post "$api/groups/$($g.id)/expenses" -ContentType "application/json" `
+  -Headers @{ "Idempotency-Key" = [guid]::NewGuid().ToString() } -Body $rent
+
+# Who owes whom, and how to settle it.
+Invoke-RestMethod "$api/groups/$($g.id)/balances" | ConvertTo-Json -Depth 5
+```
+
+## API
+
+All requests and answers are JSON. Amounts are strings with up to two decimals (`"182.40"`). Dates are `YYYY-MM-DD` and default to today in Malaysia.
+
+| Request | What it does |
+| --- | --- |
+| `POST /api/groups` | Makes a group: `{"name", "members": ["Jay", ...]}` |
+| `GET /api/groups/{group}` | The group and its members |
+| `POST /api/groups/{group}/members` | Adds someone: `{"name"}` |
+| `POST /api/groups/{group}/expenses` | Adds an expense: `{"description", "amount", "paidBy", "spentOn", "split"}` |
+| `GET /api/groups/{group}/expenses` | Every expense, oldest first |
+| `POST /api/groups/{group}/payments` | Records a payment: `{"from", "to", "amount", "paidOn"}` |
+| `GET /api/groups/{group}/payments` | Every payment, oldest first |
+| `GET /api/groups/{group}/balances` | Everyone's balance, and the payments that would settle up |
+| `GET /healthz` | `ok` while the server is up |
+
+An expense's `split` is optional; without one it's shared equally by everyone. Otherwise it's one of:
+
+- `{"type": "equal", "members": [ids]}`: equally between some of the group;
+- `{"type": "shares", "shares": [{"member", "units"}]}`: in proportion to units, from 1 to 1000 each;
+- `{"type": "exact", "amounts": [{"member", "amount"}]}`: given amounts, which must add up to the total.
+
+Errors come back as `{"error": "..."}` in plain words. The status is 400 for a mistake in the request, 404 for an unknown group, 409 for a name already in the group, and 422 for an `Idempotency-Key` reused with a different request. A retried request that was already saved gets `200` and the original record, instead of `201`.
+
+## Decisions
+
+- **Money is whole sen, in an `int64`.** A float can't hold 0.10 exactly, and the errors add up. Amounts travel as strings, so no client reads them into a float either.
+- **Every split adds up to the total, to the sen.** Each part is rounded down, and the sen left over go to the parts rounded down the most, with ties going to whoever is listed first. RM10 between three is 3.34, 3.33 and 3.33, every time.
+- **Settling up: exact matches first, then largest to largest.** Anyone who owes exactly what someone is owed pays them directly. Then whoever owes the most pays whoever is owed the most, until everyone is at zero. Each payment clears at least one person, so it takes at most one payment fewer than the number of people. Finding the true minimum is NP-hard, and this is close enough for a household.
+- **Idempotency keys, as in payment APIs.** The client sends a fresh key with each new expense or payment. If the same key arrives again with the same request, the first answer is returned and nothing new is saved. If it arrives with a different request, that's refused with 422, following the IETF's Idempotency-Key draft.
+- **The link is the key.** It's simple enough for a group of housemates, but the group ID is a secret. So logs record the route pattern (`/api/groups/{group}`), never the path.
+- **The database settles races, not the server.** In MySQL, unique indexes keep names and Idempotency-Keys unique, and adding someone locks the group's row so that the 50-person cap holds. If two copies of a request race, the index saves one, and the other reads back what was saved. Nothing depends on a lock inside one server, so several servers can share the database.
+- **One set of tests for every store.** Any store must pass the same tests (`internal/store/storetest`), from names that differ only in case to fifty retries of one request arriving at once. So a store that keeps the data in a database can't quietly behave differently from the one in memory.
+- **Plain Go, no framework.** The standard library's router handles methods and path parameters. The domain (`internal/ledger`, `internal/money`) knows nothing about HTTP or storage, so it's tested on its own, including 2,000 randomly generated tabs.
+
+## Layout
+
+```
+cmd/tally/          The server
+internal/money/     Amounts in sen: parsing, formatting, JSON
+internal/ledger/    Splitting, balances and settling up
+internal/store/     Groups, members, expenses and payments: in memory, or in MySQL
+  migrations/       The MySQL tables, one change per file
+  storetest/        The tests every store must pass
+internal/api/       The HTTP API
+```
+
+## Plan
+
+1. Core ledger and REST API, in memory. **Done.**
+2. MySQL storage, with migrations: **done**. Then Docker Compose, to run it all with one command.
+3. A phone-first web app: open the link, see your balance, add an expense in a few taps.
+4. Live updates over WebSockets, so an expense added on one phone shows on the others. Redis pub/sub will let it work across more than one server.
+5. Reminders: a queue (RabbitMQ) and a worker that nudges anyone who has owed money for a week.
+6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test.
+7. Deploy.

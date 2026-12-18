@@ -1,0 +1,165 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Silentt9879/tally/internal/store"
+)
+
+type client struct {
+	t *testing.T
+	h http.Handler
+}
+
+func newClient(t *testing.T) *client {
+	return &client{t, New(store.NewMemory(), slog.New(slog.NewTextHandler(io.Discard, nil)))}
+}
+
+// do sends a request and decodes the JSON answer into out, if given.
+func (c *client) do(method, path, body string, headers map[string]string, out any) int {
+	c.t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	c.h.ServeHTTP(rec, req)
+	if out != nil {
+		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+			c.t.Fatalf("%s %s: %v in %s", method, path, err, rec.Body)
+		}
+	}
+	return rec.Code
+}
+
+type errorBody struct {
+	Error string `json:"error"`
+}
+
+// A house of three: an electricity bill split equally, rent by room size,
+// then Ali pays Jay back.
+func TestHouseholdFlow(t *testing.T) {
+	c := newClient(t)
+	var g store.Group
+	if code := c.do("POST", "/api/groups", `{"name":"Sri Petaling house","members":["Jay","Ali","Mei"]}`, nil, &g); code != 201 {
+		t.Fatalf("create group: %d", code)
+	}
+	jay, ali, mei := g.Members[0].ID, g.Members[1].ID, g.Members[2].ID
+	base := "/api/groups/" + g.ID
+
+	// RM182.40 between three: 60.80 each.
+	var e store.Expense
+	code := c.do("POST", base+"/expenses", `{"description":"Electricity, November","amount":"182.40","paidBy":"`+jay+`","spentOn":"2026-12-01"}`, nil, &e)
+	if code != 201 || len(e.Shares) != 3 || e.Shares[0].Amount != 6080 {
+		t.Fatalf("electricity: %d %+v", code, e)
+	}
+
+	// Rent of RM2,100, Jay's big room 2 units: 1050, 525, 525. Mei paid it.
+	rent := `{"description":"Rent, December","amount":"2100","paidBy":"` + mei + `","split":{"type":"shares","shares":[` +
+		`{"member":"` + jay + `","units":2},{"member":"` + ali + `","units":1},{"member":"` + mei + `","units":1}]}}`
+	if code := c.do("POST", base+"/expenses", rent, nil, &e); code != 201 || e.Shares[0].Amount != 105000 {
+		t.Fatalf("rent: %d %+v", code, e)
+	}
+
+	var bal struct {
+		Balances []struct {
+			Member string `json:"member"`
+			Amount string `json:"amount"`
+		} `json:"balances"`
+		SettleUp []struct {
+			From, To, Amount string
+		} `json:"settleUp"`
+	}
+	c.do("GET", base+"/balances", "", nil, &bal)
+	// Jay: paid 182.40, owes 60.80 + 1050 = -928.40. Ali: -60.80 - 525 =
+	// -585.80. Mei: paid 2100, owes 60.80 + 525 = +1514.20.
+	want := map[string]string{jay: "-928.40", ali: "-585.80", mei: "1514.20"}
+	for _, b := range bal.Balances {
+		if want[b.Member] != b.Amount {
+			t.Errorf("balance of %s: %s, want %s", b.Member, b.Amount, want[b.Member])
+		}
+	}
+	if len(bal.SettleUp) != 2 {
+		t.Fatalf("settle up: %+v", bal.SettleUp)
+	}
+
+	// Ali pays Mei back in full.
+	var p store.Payment
+	if code := c.do("POST", base+"/payments", `{"from":"`+ali+`","to":"`+mei+`","amount":"585.80"}`, nil, &p); code != 201 {
+		t.Fatalf("payment: %d", code)
+	}
+	c.do("GET", base+"/balances", "", nil, &bal)
+	if bal.Balances[1].Amount != "0.00" || len(bal.SettleUp) != 1 || bal.SettleUp[0].From != jay || bal.SettleUp[0].Amount != "928.40" {
+		t.Fatalf("after Ali pays: %+v", bal)
+	}
+}
+
+func TestRetriedExpenseIsSavedOnce(t *testing.T) {
+	c := newClient(t)
+	var g store.Group
+	c.do("POST", "/api/groups", `{"name":"Trip","members":["Jay","Mei"]}`, nil, &g)
+	base := "/api/groups/" + g.ID
+	body := `{"description":"Petrol","amount":"80","paidBy":"` + g.Members[0].ID + `"}`
+	key := map[string]string{"Idempotency-Key": "8a1f-petrol"}
+
+	var first, second store.Expense
+	if code := c.do("POST", base+"/expenses", body, key, &first); code != 201 {
+		t.Fatalf("first: %d", code)
+	}
+	if code := c.do("POST", base+"/expenses", body, key, &second); code != 200 || second.ID != first.ID {
+		t.Fatalf("retry: %d, id %s, want 200 and %s", code, second.ID, first.ID)
+	}
+	var all []store.Expense
+	c.do("GET", base+"/expenses", "", nil, &all)
+	if len(all) != 1 {
+		t.Fatalf("%d expenses saved, want 1", len(all))
+	}
+
+	var e errorBody
+	other := strings.Replace(body, `"80"`, `"90"`, 1)
+	if code := c.do("POST", base+"/expenses", other, key, &e); code != 422 {
+		t.Fatalf("same key, different amount: %d %s", code, e.Error)
+	}
+}
+
+func TestBadRequests(t *testing.T) {
+	c := newClient(t)
+	var g store.Group
+	c.do("POST", "/api/groups", `{"name":"House","members":["Jay","Ali"]}`, nil, &g)
+	base := "/api/groups/" + g.ID
+	jay, ali := g.Members[0].ID, g.Members[1].ID
+
+	tests := []struct {
+		name, method, path, body string
+		code                     int
+		msg                      string
+	}{
+		{"unknown group", "GET", "/api/groups/NOPE/balances", "", 404, "not found"},
+		{"group without a name", "POST", "/api/groups", `{"name":"  "}`, 400, "the group's name can't be empty"},
+		{"same name twice", "POST", base + "/members", `{"name":"jay"}`, 409, "someone in the group already has that name"},
+		{"amount as a number", "POST", base + "/expenses", `{"description":"x","amount":12.5,"paidBy":"` + jay + `"}`, 400, "an amount must be a number like 12, 12.5 or 12.50"},
+		{"fraction of a sen", "POST", base + "/expenses", `{"description":"x","amount":"1.005","paidBy":"` + jay + `"}`, 400, "an amount must be a number like 12, 12.5 or 12.50"},
+		{"zero amount", "POST", base + "/expenses", `{"description":"x","amount":"0","paidBy":"` + jay + `"}`, 400, "the amount must be more than zero"},
+		{"payer not in the group", "POST", base + "/expenses", `{"description":"x","amount":"5","paidBy":"stranger"}`, 400, "that person isn't in the group"},
+		{"exact split that doesn't add up", "POST", base + "/expenses", `{"description":"x","amount":"50","paidBy":"` + jay + `","split":{"type":"exact","amounts":[{"member":"` + jay + `","amount":"20"},{"member":"` + ali + `","amount":"20"}]}}`, 400, "the parts don't add up to the total: they add up to 40.00, not 50.00"},
+		{"unknown split", "POST", base + "/expenses", `{"description":"x","amount":"5","paidBy":"` + jay + `","split":{"type":"half"}}`, 400, `split.type must be "equal", "shares" or "exact"`},
+		{"misspelt field", "POST", base + "/expenses", `{"descripton":"x","amount":"5","paidBy":"` + jay + `"}`, 400, `the request body isn't valid: json: unknown field "descripton"`},
+		{"bad date", "POST", base + "/expenses", `{"description":"x","amount":"5","paidBy":"` + jay + `","spentOn":"1/12/2026"}`, 400, "spentOn must be a date like 2026-12-31"},
+		{"paying yourself", "POST", base + "/payments", `{"from":"` + jay + `","to":"` + jay + `","amount":"5"}`, 400, "a payment needs two different people"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var e errorBody
+			code := c.do(tt.method, tt.path, tt.body, nil, &e)
+			if code != tt.code || e.Error != tt.msg {
+				t.Fatalf("got %d %q, want %d %q", code, e.Error, tt.code, tt.msg)
+			}
+		})
+	}
+}
