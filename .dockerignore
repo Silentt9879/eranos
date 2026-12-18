@@ -1,0 +1,19 @@
+# Only what the build needs goes to Docker.
+.git
+.gitattributes
+.gitignore
+.dockerignore
+Dockerfile
+compose.yaml
+docker/
+README.md
+
+# Never send these: local notes, secrets and builds.
+CLAUDE.md
+.env
+.env.*
+/tally
+/tally.exe
+/bin/
+.vscode/
+.idea/

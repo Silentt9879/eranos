@@ -41,6 +41,23 @@ $env:TALLY_TEST_MYSQL_DSN = "root:secret@tcp(127.0.0.1:3306)/tally_test"
 go test ./internal/store/
 ```
 
+### With Docker
+
+Docker Compose runs the API and MySQL 8.4 together, with no Go or MySQL to install:
+
+```powershell
+docker compose up --build    # the API at http://127.0.0.1:8080, its data kept in MySQL
+docker compose down          # stop, keeping the data
+docker compose down -v       # stop, and delete the data
+```
+
+Both listen only on this computer, and MySQL is at 127.0.0.1:3306. Its password is `tally`, for local use: set `TALLY_DB_PASSWORD` (in a `.env` file, say) before the first start to choose another. MySQL also has a database for the store's tests:
+
+```powershell
+$env:TALLY_TEST_MYSQL_DSN = "tally:tally@tcp(127.0.0.1:3306)/tally_test"
+go test ./internal/store/
+```
+
 ## Try it
 
 In PowerShell, with the server running:
@@ -116,6 +133,9 @@ internal/store/     Groups, members, expenses and payments: in memory, or in MyS
   migrations/       The MySQL tables, one change per file
   storetest/        The tests every store must pass
 internal/api/       The HTTP API
+Dockerfile          The API's image: a static binary on distroless
+compose.yaml        The API and MySQL together, for Docker Compose
+docker/             MySQL's first-start script, which adds the test database
 ```
 
 ## Plan
