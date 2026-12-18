@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/Silentt9879/eranos/internal/store"
 )
@@ -18,7 +20,11 @@ type client struct {
 }
 
 func newClient(t *testing.T) *client {
-	return &client{t, New(store.NewMemory(), slog.New(slog.NewTextHandler(io.Discard, nil)))}
+	h, err := New(store.NewMemory(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &client{t, h}
 }
 
 // do sends a request and decodes the JSON answer into out, if given.
@@ -161,5 +167,46 @@ func TestBadRequests(t *testing.T) {
 				t.Fatalf("got %d %q, want %d %q", code, e.Error, tt.code, tt.msg)
 			}
 		})
+	}
+}
+
+// With the web app, one server serves its pages beside the API, and logs a
+// group's page by its route, never by the path that holds the group's ID.
+func TestServesTheWebAppBesideTheAPI(t *testing.T) {
+	var logs bytes.Buffer
+	app := fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>Eranos</title>")}}
+	h, err := New(store.NewMemory(), slog.New(slog.NewTextHandler(&logs, nil)), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &client{t, h}
+
+	var g store.Group
+	if code := c.do("POST", "/api/groups", `{"name":"House","members":["Jay"]}`, nil, &g); code != 201 {
+		t.Fatalf("create group: %d", code)
+	}
+	for _, path := range []string{"/", "/g/" + g.ID} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "<title>Eranos</title>") {
+			t.Errorf("%s: %d %q", path, rec.Code, rec.Body)
+		}
+	}
+	var e errorBody
+	if code := c.do("GET", "/api/groups/NOPE", "", nil, &e); code != 404 || e.Error != "not found" {
+		t.Errorf("an unknown group over the API: %d %q", code, e.Error)
+	}
+	if !strings.Contains(logs.String(), `route="GET /g/{group}"`) {
+		t.Errorf("the group's page isn't logged by its route:\n%s", logs.String())
+	}
+	if strings.Contains(logs.String(), g.ID) {
+		t.Errorf("the log holds the group's ID:\n%s", logs.String())
+	}
+
+	// Without the app, there are no pages.
+	rec := httptest.NewRecorder()
+	newClient(t).h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != 404 {
+		t.Errorf("/ without the app: %d, want 404", rec.Code)
 	}
 }

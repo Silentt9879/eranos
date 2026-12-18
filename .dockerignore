@@ -15,5 +15,7 @@ CLAUDE.md
 /eranos
 /eranos.exe
 /bin/
+web/node_modules/
+web/dist/
 .vscode/
 .idea/

@@ -3,6 +3,10 @@
 /eranos.exe
 /bin/
 
+# The web app's packages and build
+/web/node_modules/
+/web/dist/
+
 # Local settings and secrets
 .env
 .env.*

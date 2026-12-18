@@ -1,4 +1,4 @@
-// Command eranos runs Eranos's API.
+// Command eranos runs Eranos's server: the API, and the web app.
 //
 // Locally it listens on 127.0.0.1:8080, so Windows doesn't ask to open the
 // firewall. With PORT set (as hosts like Railway do) it listens on that
@@ -7,11 +7,15 @@
 // With ERANOS_MYSQL_DSN set, such as "eranos:secret@tcp(127.0.0.1:3306)/eranos",
 // it keeps its data in that MySQL database, and creates or updates the
 // tables there as it starts. Without it, it keeps everything in memory.
+//
+// With ERANOS_WEB_DIR set to the folder of the web app's build (web/dist),
+// it serves the app too. Without it, it serves the API alone.
 package main
 
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -35,15 +39,26 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var app fs.FS
+	webApp := "none: the API alone"
+	if dir := os.Getenv("ERANOS_WEB_DIR"); dir != "" {
+		app, webApp = os.DirFS(dir), dir
+	}
+
 	st, storage, closeStore, err := openStore(ctx)
 	if err != nil {
 		log.Error("opening the store", "err", err)
 		os.Exit(1)
 	}
+	handler, err := api.New(st, log, app)
+	if err != nil {
+		log.Error("serving the web app", "err", err)
+		os.Exit(1)
+	}
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           api.New(st, log),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -62,7 +77,7 @@ func main() {
 		}
 	}()
 
-	log.Info("listening", "url", "http://"+addr, "storage", storage)
+	log.Info("listening", "url", "http://"+addr, "storage", storage, "web", webApp)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Error("server stopped", "err", err)
 		os.Exit(1)

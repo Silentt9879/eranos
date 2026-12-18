@@ -1,4 +1,5 @@
-// Package api is Eranos's JSON API over HTTP.
+// Package api is Eranos's JSON API over HTTP, and the server that also
+// serves the web app.
 //
 // A group is reached by its ID, which is the secret in its link: anyone
 // with the link can see the group and add to it, so it can be shared in a
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -24,6 +26,7 @@ import (
 	"github.com/Silentt9879/eranos/internal/ledger"
 	"github.com/Silentt9879/eranos/internal/money"
 	"github.com/Silentt9879/eranos/internal/store"
+	"github.com/Silentt9879/eranos/internal/web"
 )
 
 // Malaysia's time, for "today" when a request gives no date. A fixed zone,
@@ -36,10 +39,16 @@ type server struct {
 	now   func() time.Time
 }
 
-// New returns the API's handler.
-func New(s store.Store, log *slog.Logger) http.Handler {
+// New returns the server's handler: the API, and the web app when app holds
+// its built files. With app nil, it serves the API alone.
+func New(s store.Store, log *slog.Logger, app fs.FS) (http.Handler, error) {
 	srv := &server{store: s, log: log, now: time.Now}
 	mux := http.NewServeMux()
+	if app != nil {
+		if err := web.Register(mux, app); err != nil {
+			return nil, err
+		}
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
 	mux.Handle("POST /api/groups", srv.handle(srv.createGroup))
 	mux.Handle("GET /api/groups/{group}", srv.handle(srv.getGroup))
@@ -49,7 +58,7 @@ func New(s store.Store, log *slog.Logger) http.Handler {
 	mux.Handle("GET /api/groups/{group}/payments", srv.handle(srv.listPayments))
 	mux.Handle("POST /api/groups/{group}/payments", srv.handle(srv.addPayment))
 	mux.Handle("GET /api/groups/{group}/balances", srv.handle(srv.balances))
-	return srv.logRequests(mux)
+	return srv.logRequests(mux), nil
 }
 
 // A handlerFunc answers with a status and a body to send as JSON, or an

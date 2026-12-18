@@ -12,20 +12,39 @@ Eranos keeps one shared tab per house or trip. Anyone in it adds what they paid,
 
 ## What works now
 
+- **A web app for phones.** Start a group, send its link, and everyone sees what they owe. Adding an expense takes the amount, what it was for, and Save.
 - **Groups shared by a link.** No accounts: the group's ID is a 128-bit random secret, so the link is the key. Post it in the house chat.
 - **Three ways to split.** Equally (the default), by shares (rent by room size, say 2:1:1), or by exact amounts.
 - **Balances and settling up.** Everyone's balance, and suggested payments that bring them all to zero.
 - **Payments.** Record "Ali paid Mei RM585.80" and the balances follow.
 - **Safe retries.** Send an `Idempotency-Key` header and the same request is saved once, however many times it arrives.
 - **Kept in MySQL, or in memory.** Give it a MySQL database and the tab is kept there. Without one, everything is kept in memory and is gone when the server stops.
+- **No accounts.** The first time a link is opened on a phone, the app asks who you are, and the phone remembers.
 
 ## Run it
 
-You need Go 1.27 or later: `winget install GoLang.Go`.
+You need Go 1.27 or later (`winget install GoLang.Go`) for the server, and Node 22 or later (`winget install OpenJS.NodeJS.LTS`) for the web app.
 
 ```powershell
 go run ./cmd/eranos    # the API, at http://127.0.0.1:8080
-go test ./...          # the tests
+go test ./...          # the server's tests
+```
+
+While the server runs, Vite serves the web app and passes `/api` on to it:
+
+```powershell
+cd web
+npm install
+npm run dev            # the app, at http://127.0.0.1:5173
+npm test               # the app's tests
+```
+
+For the real thing, build the app and let the server serve it, from the same address as the API:
+
+```powershell
+cd web; npm run build; cd ..   # writes web/dist
+$env:ERANOS_WEB_DIR = "web/dist"
+go run ./cmd/eranos            # the app and the API, at http://127.0.0.1:8080
 ```
 
 That keeps everything in memory. To keep it in MySQL 8.0 or later instead, name a database in `ERANOS_MYSQL_DSN`. The database must exist (`CREATE DATABASE eranos`), but the server creates its tables, and updates them when a new version needs it.
@@ -44,10 +63,10 @@ go test ./internal/store/
 
 ### With Docker
 
-Docker Compose runs the API and MySQL 8.4 together, with no Go or MySQL to install:
+Docker Compose runs the server, the web app and MySQL 8.4 together, with no Go, Node or MySQL to install:
 
 ```powershell
-docker compose up --build    # the API at http://127.0.0.1:8080, its data kept in MySQL
+docker compose up --build    # the app at http://127.0.0.1:8080, its data kept in MySQL
 docker compose down          # stop, keeping the data
 docker compose down -v       # stop, and delete the data
 ```
@@ -111,6 +130,8 @@ An expense's `split` is optional; without one it's shared equally by everyone. O
 - `{"type": "shares", "shares": [{"member", "units"}]}`: in proportion to units, from 1 to 1000 each;
 - `{"type": "exact", "amounts": [{"member", "amount"}]}`: given amounts, which must add up to the total.
 
+With the web app, the server also serves its pages: `/`, and `/g/{group}`, the address a group's link points to.
+
 Errors come back as `{"error": "..."}` in plain words. The status is 400 for a mistake in the request, 404 for an unknown group, 409 for a name already in the group, and 422 for an `Idempotency-Key` reused with a different request. A retried request that was already saved gets `200` and the original record, instead of `201`.
 
 ## Decisions
@@ -122,6 +143,9 @@ Errors come back as `{"error": "..."}` in plain words. The status is 400 for a m
 - **The link is the key.** It's simple enough for a group of housemates, but the group ID is a secret. So logs record the route pattern (`/api/groups/{group}`), never the path.
 - **The database settles races, not the server.** In MySQL, unique indexes keep names and Idempotency-Keys unique, and adding someone locks the group's row so that the 50-person cap holds. If two copies of a request race, the index saves one, and the other reads back what was saved. Nothing depends on a lock inside one server, so several servers can share the database.
 - **Stopping lets requests finish.** On Ctrl+C, or when Docker stops it, the server takes no new requests and gives those in progress up to 5 seconds. If it has to cut any off, it logs a warning. Each write is one MySQL transaction, so it's saved whole or not at all, and resending it with its Idempotency-Key is safe. Compose waits 10 seconds before killing it, since Docker Desktop would otherwise kill it after 3.
+- **The app and the API share one server.** So there's one address and no CORS. Every page is sent with a Content-Security-Policy that lets it load and talk to nothing but that server, and with `Referrer-Policy: no-referrer`, so the browser never passes a group's secret link on to another site.
+- **Money stays exact in the browser too.** The app keeps amounts as sen in a `bigint`, reads them by the server's rules, and is tested against the server's own cases.
+- **Saving is safe to repeat.** Each form keeps one Idempotency-Key while its request stays the same, so a double tap, or a resend after an answer that never came, saves once. Change the request and it gets a new key, since the server refuses a key reused for another one.
 - **One set of tests for every store.** Any store must pass the same tests (`internal/store/storetest`), from names that differ only in case to fifty retries of one request arriving at once. So a store that keeps the data in a database can't quietly behave differently from the one in memory.
 - **Plain Go, no framework.** The standard library's router handles methods and path parameters. The domain (`internal/ledger`, `internal/money`) knows nothing about HTTP or storage, so it's tested on its own, including 2,000 randomly generated tabs.
 
@@ -135,8 +159,10 @@ internal/store/     Groups, members, expenses and payments: in memory, or in MyS
   migrations/       The MySQL tables, one change per file
   storetest/        The tests every store must pass
 internal/api/       The HTTP API
-Dockerfile          The API's image: a static binary on distroless
-compose.yaml        The API and MySQL together, for Docker Compose
+internal/web/       Serves the web app's built files
+web/                The web app: React and TypeScript, built with Vite
+Dockerfile          The image: the app built with Node, and a static binary on distroless
+compose.yaml        The server and MySQL together, for Docker Compose
 docker/             MySQL's first-start script, which adds the test database
 ```
 
@@ -144,7 +170,7 @@ docker/             MySQL's first-start script, which adds the test database
 
 1. Core ledger and REST API, in memory. **Done.**
 2. MySQL storage, with migrations, and Docker Compose to run it all with one command. **Done.**
-3. A phone-first web app: open the link, see your balance, add an expense in a few taps.
+3. A phone-first web app: open the link, see your balance, add an expense in a few taps. **The first version works**, in React and TypeScript.
 4. Live updates over WebSockets, so an expense added on one phone shows on the others. Redis pub/sub will let it work across more than one server.
 5. Reminders: a queue (RabbitMQ) and a worker that nudges anyone who has owed money for a week.
 6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test.
