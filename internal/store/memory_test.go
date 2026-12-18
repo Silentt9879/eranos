@@ -3,8 +3,8 @@ package store_test
 import (
 	"testing"
 
-	"github.com/Silentt9879/tally/internal/store"
-	"github.com/Silentt9879/tally/internal/store/storetest"
+	"github.com/Silentt9879/eranos/internal/store"
+	"github.com/Silentt9879/eranos/internal/store/storetest"
 )
 
 func TestMemory(t *testing.T) {

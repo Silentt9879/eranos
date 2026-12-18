@@ -38,8 +38,8 @@ func TestMigrationsHoldOneStatementEach(t *testing.T) {
 // the store's reads depend on it.
 func TestMySQLConfigReadsTimesInUTC(t *testing.T) {
 	for _, dsn := range []string{
-		"tally:secret@tcp(127.0.0.1:3306)/tally",
-		"tally:secret@tcp(127.0.0.1:3306)/tally?parseTime=false&loc=Local",
+		"eranos:secret@tcp(127.0.0.1:3306)/eranos",
+		"eranos:secret@tcp(127.0.0.1:3306)/eranos?parseTime=false&loc=Local",
 	} {
 		cfg, err := mysqlConfig(dsn)
 		if err != nil {

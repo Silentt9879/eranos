@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Silentt9879/tally/internal/ledger"
-	"github.com/Silentt9879/tally/internal/money"
-	"github.com/Silentt9879/tally/internal/store"
+	"github.com/Silentt9879/eranos/internal/ledger"
+	"github.com/Silentt9879/eranos/internal/money"
+	"github.com/Silentt9879/eranos/internal/store"
 )
 
 // Run runs every test, each on a store from newStore. The tests only touch

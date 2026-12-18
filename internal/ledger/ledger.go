@@ -10,7 +10,7 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/Silentt9879/tally/internal/money"
+	"github.com/Silentt9879/eranos/internal/money"
 )
 
 // Share is one person's part of an expense.

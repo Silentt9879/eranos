@@ -1,4 +1,4 @@
-// Package api is Tally's JSON API over HTTP.
+// Package api is Eranos's JSON API over HTTP.
 //
 // A group is reached by its ID, which is the secret in its link: anyone
 // with the link can see the group and add to it, so it can be shared in a
@@ -21,9 +21,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Silentt9879/tally/internal/ledger"
-	"github.com/Silentt9879/tally/internal/money"
-	"github.com/Silentt9879/tally/internal/store"
+	"github.com/Silentt9879/eranos/internal/ledger"
+	"github.com/Silentt9879/eranos/internal/money"
+	"github.com/Silentt9879/eranos/internal/store"
 )
 
 // Malaysia's time, for "today" when a request gives no date. A fixed zone,

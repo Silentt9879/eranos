@@ -1,4 +1,4 @@
-module github.com/Silentt9879/tally
+module github.com/Silentt9879/eranos
 
 go 1.27.5
 

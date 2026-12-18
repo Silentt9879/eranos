@@ -1,12 +1,14 @@
-# Tally
+# Eranos
 
 Share costs with housemates or friends, and always know who owes whom.
+
+In ancient Athens, an *eranos* (ἔρανος) was a meal where everyone paid their share, and also a loan that friends pooled for one of them, paid back over time.
 
 ## The problem
 
 In a shared house, the rent, electricity, Wi-Fi and groceries get paid by whoever is home with a card. Who paid what lives in a WhatsApp group and in people's heads. Nobody is quite sure what they owe, and settling up means someone sitting down with a spreadsheet.
 
-Tally keeps one shared tab per house or trip. Anyone in it adds what they paid, everyone sees their balance, and Tally works out a short list of payments that squares everyone up.
+Eranos keeps one shared tab per house or trip. Anyone in it adds what they paid, everyone sees their balance, and Eranos works out a short list of payments that squares everyone up.
 
 ## What works now
 
@@ -22,21 +24,21 @@ Tally keeps one shared tab per house or trip. Anyone in it adds what they paid, 
 You need Go 1.27 or later: `winget install GoLang.Go`.
 
 ```powershell
-go run ./cmd/tally     # the API, at http://127.0.0.1:8080
+go run ./cmd/eranos    # the API, at http://127.0.0.1:8080
 go test ./...          # the tests
 ```
 
-That keeps everything in memory. To keep it in MySQL 8.0 or later instead, name a database in `TALLY_MYSQL_DSN`. The database must exist (`CREATE DATABASE tally`), but the server creates its tables, and updates them when a new version needs it.
+That keeps everything in memory. To keep it in MySQL 8.0 or later instead, name a database in `ERANOS_MYSQL_DSN`. The database must exist (`CREATE DATABASE eranos`), but the server creates its tables, and updates them when a new version needs it.
 
 ```powershell
-$env:TALLY_MYSQL_DSN = "tally:secret@tcp(127.0.0.1:3306)/tally"
-go run ./cmd/tally
+$env:ERANOS_MYSQL_DSN = "eranos:secret@tcp(127.0.0.1:3306)/eranos"
+go run ./cmd/eranos
 ```
 
-The store's tests also run against MySQL 8.0 or later, when `TALLY_TEST_MYSQL_DSN` names a database kept for testing. They leave their data in it.
+The store's tests also run against MySQL 8.0 or later, when `ERANOS_TEST_MYSQL_DSN` names a database kept for testing. They leave their data in it.
 
 ```powershell
-$env:TALLY_TEST_MYSQL_DSN = "root:secret@tcp(127.0.0.1:3306)/tally_test"
+$env:ERANOS_TEST_MYSQL_DSN = "root:secret@tcp(127.0.0.1:3306)/eranos_test"
 go test ./internal/store/
 ```
 
@@ -50,10 +52,10 @@ docker compose down          # stop, keeping the data
 docker compose down -v       # stop, and delete the data
 ```
 
-Both listen only on this computer, and MySQL is at 127.0.0.1:3306. Its password is `tally`, for local use: set `TALLY_DB_PASSWORD` (in a `.env` file, say) before the first start to choose another. MySQL also has a database for the store's tests:
+Both listen only on this computer, and MySQL is at 127.0.0.1:3306. Its password is `eranos`, for local use: set `ERANOS_DB_PASSWORD` (in a `.env` file, say) before the first start to choose another. MySQL also has a database for the store's tests:
 
 ```powershell
-$env:TALLY_TEST_MYSQL_DSN = "tally:tally@tcp(127.0.0.1:3306)/tally_test"
+$env:ERANOS_TEST_MYSQL_DSN = "eranos:eranos@tcp(127.0.0.1:3306)/eranos_test"
 go test ./internal/store/
 ```
 
@@ -126,7 +128,7 @@ Errors come back as `{"error": "..."}` in plain words. The status is 400 for a m
 ## Layout
 
 ```
-cmd/tally/          The server
+cmd/eranos/         The server
 internal/money/     Amounts in sen: parsing, formatting, JSON
 internal/ledger/    Splitting, balances and settling up
 internal/store/     Groups, members, expenses and payments: in memory, or in MySQL

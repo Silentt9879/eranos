@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Silentt9879/tally/internal/money"
+	"github.com/Silentt9879/eranos/internal/money"
 )
 
 func amounts(shares []Share) []money.Sen {

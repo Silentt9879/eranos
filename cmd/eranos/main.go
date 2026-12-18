@@ -1,10 +1,10 @@
-// Command tally runs Tally's API.
+// Command eranos runs Eranos's API.
 //
 // Locally it listens on 127.0.0.1:8080, so Windows doesn't ask to open the
 // firewall. With PORT set (as hosts like Railway do) it listens on that
 // port on every interface.
 //
-// With TALLY_MYSQL_DSN set, such as "tally:secret@tcp(127.0.0.1:3306)/tally",
+// With ERANOS_MYSQL_DSN set, such as "eranos:secret@tcp(127.0.0.1:3306)/eranos",
 // it keeps its data in that MySQL database, and creates or updates the
 // tables there as it starts. Without it, it keeps everything in memory.
 package main
@@ -19,8 +19,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Silentt9879/tally/internal/api"
-	"github.com/Silentt9879/tally/internal/store"
+	"github.com/Silentt9879/eranos/internal/api"
+	"github.com/Silentt9879/eranos/internal/store"
 )
 
 func main() {
@@ -76,11 +76,11 @@ func main() {
 	log.Info("stopped")
 }
 
-// openStore opens the MySQL database that TALLY_MYSQL_DSN names, or makes a
+// openStore opens the MySQL database that ERANOS_MYSQL_DSN names, or makes a
 // store in memory when it isn't set. It also says, for the log, where the
 // data is kept: never the DSN, which holds the database's password.
 func openStore(ctx context.Context) (s store.Store, storage string, closeStore func() error, err error) {
-	dsn := os.Getenv("TALLY_MYSQL_DSN")
+	dsn := os.Getenv("ERANOS_MYSQL_DSN")
 	if dsn == "" {
 		return store.NewMemory(), "memory: everything is lost on restart", func() error { return nil }, nil
 	}

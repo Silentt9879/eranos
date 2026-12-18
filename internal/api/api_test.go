@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Silentt9879/tally/internal/store"
+	"github.com/Silentt9879/eranos/internal/store"
 )
 
 type client struct {

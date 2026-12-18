@@ -1,21 +1,21 @@
-# Tally's API with MySQL. Start both with:  docker compose up --build
+# Eranos's API with MySQL. Start both with:  docker compose up --build
 #
 # The API is at http://127.0.0.1:8080, and MySQL at 127.0.0.1:3306. Both
 # listen only on this computer. The data is kept in the mysql-data volume
 # until "docker compose down -v".
 #
 # The database password is for local use. To choose another, set
-# TALLY_DB_PASSWORD, in a .env file beside this one, say. It only takes
+# ERANOS_DB_PASSWORD, in a .env file beside this one, say. It only takes
 # effect when MySQL first sets up its data, so run "down -v" after
 # changing it.
 
-name: tally
+name: eranos
 
 services:
   api:
     build: .
     environment:
-      TALLY_MYSQL_DSN: "tally:${TALLY_DB_PASSWORD:-tally}@tcp(mysql:3306)/tally"
+      ERANOS_MYSQL_DSN: "eranos:${ERANOS_DB_PASSWORD:-eranos}@tcp(mysql:3306)/eranos"
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -29,14 +29,14 @@ services:
   mysql:
     image: mysql:8.4
     environment:
-      MYSQL_DATABASE: tally
-      MYSQL_USER: tally
-      MYSQL_PASSWORD: ${TALLY_DB_PASSWORD:-tally}
-      # Tally never needs root: give it a random password nobody knows.
+      MYSQL_DATABASE: eranos
+      MYSQL_USER: eranos
+      MYSQL_PASSWORD: ${ERANOS_DB_PASSWORD:-eranos}
+      # Eranos never needs root: give it a random password nobody knows.
       MYSQL_RANDOM_ROOT_PASSWORD: "yes"
     volumes:
       - mysql-data:/var/lib/mysql
-      - ./docker/mysql-init.sql:/docker-entrypoint-initdb.d/tally-test.sql:ro
+      - ./docker/mysql-init.sql:/docker-entrypoint-initdb.d/eranos-test.sql:ro
     ports:
       - "127.0.0.1:3306:3306"
     healthcheck:

@@ -15,7 +15,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
-	"github.com/Silentt9879/tally/internal/ledger"
+	"github.com/Silentt9879/eranos/internal/ledger"
 )
 
 // MySQL is a Store that keeps everything in MySQL 8.0 or later.
@@ -43,7 +43,7 @@ var errRaced = errors.New("another copy of this request was saved first")
 
 // OpenMySQL connects to the database that dsn names, brings its tables up
 // to date, and returns a store that keeps its data there. dsn is in the
-// driver's form, such as "tally:secret@tcp(127.0.0.1:3306)/tally". Close
+// driver's form, such as "eranos:secret@tcp(127.0.0.1:3306)/eranos". Close
 // the store when done with it.
 func OpenMySQL(ctx context.Context, dsn string) (*MySQL, error) {
 	cfg, err := mysqlConfig(dsn)
@@ -95,7 +95,7 @@ func (s *MySQL) CreateGroup(ctx context.Context, name string, members []string) 
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		g = Group{ID: newID(), Name: name, Members: []Member{}, CreatedAt: s.timestamp()}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO tally_groups (id, name, created_at) VALUES (?, ?, ?)`,
+			`INSERT INTO expense_groups (id, name, created_at) VALUES (?, ?, ?)`,
 			g.ID, g.Name, g.CreatedAt); err != nil {
 			return err
 		}
@@ -121,7 +121,7 @@ func (s *MySQL) Group(ctx context.Context, id string) (Group, error) {
 	var g Group
 	err := s.read(ctx, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx,
-			`SELECT id, name, created_at FROM tally_groups WHERE id = ?`, id).
+			`SELECT id, name, created_at FROM expense_groups WHERE id = ?`, id).
 			Scan(&g.ID, &g.Name, &g.CreatedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -338,12 +338,12 @@ func maybeID(id string) bool { return utf8.ValidString(id) }
 
 // groupExists returns ErrNotFound unless there is a group with this ID.
 func groupExists(ctx context.Context, q querier, id string) error {
-	return findGroup(ctx, q, `SELECT 1 FROM tally_groups WHERE id = ?`, id)
+	return findGroup(ctx, q, `SELECT 1 FROM expense_groups WHERE id = ?`, id)
 }
 
 // lockGroup is groupExists, and also locks the group's row until tx ends.
 func lockGroup(ctx context.Context, tx *sql.Tx, id string) error {
-	return findGroup(ctx, tx, `SELECT 1 FROM tally_groups WHERE id = ? FOR UPDATE`, id)
+	return findGroup(ctx, tx, `SELECT 1 FROM expense_groups WHERE id = ? FOR UPDATE`, id)
 }
 
 func findGroup(ctx context.Context, q querier, query, id string) error {
@@ -557,13 +557,13 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	}
 	defer conn.Close()
 	var locked sql.NullInt64
-	if err := conn.QueryRowContext(ctx, `SELECT GET_LOCK('tally.migrate', 60)`).Scan(&locked); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT GET_LOCK('eranos.migrate', 60)`).Scan(&locked); err != nil {
 		return err
 	}
 	if locked.Int64 != 1 {
 		return errors.New("another server was still bringing the tables up to date after a minute")
 	}
-	defer conn.ExecContext(context.WithoutCancel(ctx), `DO RELEASE_LOCK('tally.migrate')`)
+	defer conn.ExecContext(context.WithoutCancel(ctx), `DO RELEASE_LOCK('eranos.migrate')`)
 
 	if _, err := conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		name       VARCHAR(100) NOT NULL PRIMARY KEY,

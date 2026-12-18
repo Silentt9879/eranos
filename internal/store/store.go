@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/Silentt9879/tally/internal/ledger"
-	"github.com/Silentt9879/tally/internal/money"
+	"github.com/Silentt9879/eranos/internal/ledger"
+	"github.com/Silentt9879/eranos/internal/money"
 )
 
 // MaxMembers is the most people a group can have.
