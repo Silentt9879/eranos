@@ -56,7 +56,10 @@ func main() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		srv.Shutdown(shutdown)
+		if err := srv.Shutdown(shutdown); err != nil {
+			// Each write is one transaction: saved whole, or not at all.
+			log.Warn("cut off requests still in progress", "err", err)
+		}
 	}()
 
 	log.Info("listening", "url", "http://"+addr, "storage", storage)

@@ -22,6 +22,9 @@ services:
       mysql:
         condition: service_healthy
     restart: unless-stopped
+    # On stop, the API gives requests in progress up to 5 seconds to finish.
+    # Docker may kill it sooner: Docker Desktop did after 3 seconds.
+    stop_grace_period: 10s
 
   mysql:
     image: mysql:8.4
@@ -46,6 +49,9 @@ services:
       timeout: 5s
       retries: 60
     restart: unless-stopped
+    # Let MySQL finish writing its data out before Docker kills it: killed,
+    # it has to recover on the next start. It takes about a second now.
+    stop_grace_period: 30s
 
 volumes:
   mysql-data:

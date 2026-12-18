@@ -15,7 +15,6 @@ Tally keeps one shared tab per house or trip. Anyone in it adds what they paid, 
 - **Balances and settling up.** Everyone's balance, and suggested payments that bring them all to zero.
 - **Payments.** Record "Ali paid Mei RM585.80" and the balances follow.
 - **Safe retries.** Send an `Idempotency-Key` header and the same request is saved once, however many times it arrives.
-
 - **Kept in MySQL, or in memory.** Give it a MySQL database and the tab is kept there. Without one, everything is kept in memory and is gone when the server stops.
 
 ## Run it
@@ -120,6 +119,7 @@ Errors come back as `{"error": "..."}` in plain words. The status is 400 for a m
 - **Idempotency keys, as in payment APIs.** The client sends a fresh key with each new expense or payment. If the same key arrives again with the same request, the first answer is returned and nothing new is saved. If it arrives with a different request, that's refused with 422, following the IETF's Idempotency-Key draft.
 - **The link is the key.** It's simple enough for a group of housemates, but the group ID is a secret. So logs record the route pattern (`/api/groups/{group}`), never the path.
 - **The database settles races, not the server.** In MySQL, unique indexes keep names and Idempotency-Keys unique, and adding someone locks the group's row so that the 50-person cap holds. If two copies of a request race, the index saves one, and the other reads back what was saved. Nothing depends on a lock inside one server, so several servers can share the database.
+- **Stopping lets requests finish.** On Ctrl+C, or when Docker stops it, the server takes no new requests and gives those in progress up to 5 seconds. If it has to cut any off, it logs a warning. Each write is one MySQL transaction, so it's saved whole or not at all, and resending it with its Idempotency-Key is safe. Compose waits 10 seconds before killing it, since Docker Desktop would otherwise kill it after 3.
 - **One set of tests for every store.** Any store must pass the same tests (`internal/store/storetest`), from names that differ only in case to fifty retries of one request arriving at once. So a store that keeps the data in a database can't quietly behave differently from the one in memory.
 - **Plain Go, no framework.** The standard library's router handles methods and path parameters. The domain (`internal/ledger`, `internal/money`) knows nothing about HTTP or storage, so it's tested on its own, including 2,000 randomly generated tabs.
 
@@ -141,7 +141,7 @@ docker/             MySQL's first-start script, which adds the test database
 ## Plan
 
 1. Core ledger and REST API, in memory. **Done.**
-2. MySQL storage, with migrations: **done**. Then Docker Compose, to run it all with one command.
+2. MySQL storage, with migrations, and Docker Compose to run it all with one command. **Done.**
 3. A phone-first web app: open the link, see your balance, add an expense in a few taps.
 4. Live updates over WebSockets, so an expense added on one phone shows on the others. Redis pub/sub will let it work across more than one server.
 5. Reminders: a queue (RabbitMQ) and a worker that nudges anyone who has owed money for a week.
