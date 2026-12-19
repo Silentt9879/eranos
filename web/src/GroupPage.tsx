@@ -5,6 +5,7 @@ import { day } from "./dates";
 import { abs, fromAPI, rm } from "./money";
 import { AddPerson, ShareLink, WhoAreYou } from "./People";
 import { PaymentDetails, RecordPayment } from "./RecordPayment";
+import { useLive } from "./live";
 import { Link } from "./router";
 import { forget, remember, whoAmI } from "./storage";
 import { Problem, TopBar, useBalances, useExpenses, useGroup, usePayments } from "./ui";
@@ -97,6 +98,7 @@ function Tab({ group, me, onSwitch }: { group: Group; me: Member; onSwitch: () =
   const balances = useBalances(group.id);
   const expenses = useExpenses(group.id);
   const payments = usePayments(group.id);
+  const live = useLive(group.id);
   // A group just made opens with its link, ready to send.
   const [sheet, setSheet] = useState<Sheet | null>(() =>
     (window.history.state as { created?: boolean } | null)?.created ? { kind: "share" } : null,
@@ -124,6 +126,10 @@ function Tab({ group, me, onSwitch }: { group: Group; me: Member; onSwitch: () =
           <button className="text-button" onClick={onSwitch}>
             Not {me.name}?
           </button>
+        </p>
+        {/* Always there, so that screen readers hear when it fills. */}
+        <p className="meta" role="status">
+          {live === "reconnecting" ? "Not getting changes from the others right now. Reconnecting…" : ""}
         </p>
       </div>
 

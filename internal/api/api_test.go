@@ -11,6 +11,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/Silentt9879/eranos/internal/live"
 	"github.com/Silentt9879/eranos/internal/store"
 )
 
@@ -20,7 +21,7 @@ type client struct {
 }
 
 func newClient(t *testing.T) *client {
-	h, err := New(store.NewMemory(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	h, err := New(store.NewMemory(), live.NewHub(nil), slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +313,7 @@ func TestBadChanges(t *testing.T) {
 func TestServesTheWebAppBesideTheAPI(t *testing.T) {
 	var logs bytes.Buffer
 	app := fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>Eranos</title>")}}
-	h, err := New(store.NewMemory(), slog.New(slog.NewTextHandler(&logs, nil)), app)
+	h, err := New(store.NewMemory(), live.NewHub(nil), slog.New(slog.NewTextHandler(&logs, nil)), app)
 	if err != nil {
 		t.Fatal(err)
 	}

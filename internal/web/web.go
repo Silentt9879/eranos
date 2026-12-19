@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 )
 
 // Register adds the app's routes to mux. app holds the files Vite built:
@@ -73,7 +74,7 @@ func groupManifests(mux *http.ServeMux, app fs.FS) error {
 			return
 		}
 		h := w.Header()
-		secure(h)
+		secure(h, r)
 		h.Set("Content-Type", types[".webmanifest"])
 		h.Set("Cache-Control", "no-cache")
 		w.Write(b)
@@ -82,14 +83,27 @@ func groupManifests(mux *http.ServeMux, app fs.FS) error {
 }
 
 // secure sets the headers every response from the app goes out with.
-func secure(h http.Header) {
-	h.Set("Content-Security-Policy", policy)
+func secure(h http.Header, r *http.Request) {
+	h.Set("Content-Security-Policy", policy(r.Host))
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
 }
 
-const policy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
-	"connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+// policy lets a page load and talk to nothing but this server, at host.
+// 'self' takes in a WebSocket to the same host, but Safari hasn't always
+// agreed, so the host is named for that too, when it's a plain one.
+func policy(host string) string {
+	connect := "'self'"
+	if plainHost.MatchString(host) {
+		connect += " ws://" + host + " wss://" + host
+	}
+	return "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+		"connect-src " + connect + "; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+}
+
+// plainHost is a host name or IPv4 address, and perhaps a port: nothing
+// that could change the policy's meaning.
+var plainHost = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*(:[0-9]{1,5})?$`)
 
 // types are the content types of the files Vite makes. They're set here so
 // they are the same everywhere: Windows takes some from the registry, and
@@ -111,7 +125,7 @@ var types = map[string]string{
 // It never lists a folder, and a 404 is never cached.
 func serve(w http.ResponseWriter, r *http.Request, app fs.FS, name, cache string) {
 	h := w.Header()
-	secure(h)
+	secure(h, r)
 
 	if !fs.ValidPath(name) {
 		http.NotFound(w, r)

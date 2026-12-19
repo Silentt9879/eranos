@@ -64,9 +64,34 @@ func TestPagesKeepTheLinkHere(t *testing.T) {
 		t.Errorf("X-Content-Type-Options %q", got)
 	}
 	csp := h.Get("Content-Security-Policy")
-	for _, want := range []string{"default-src 'self'", "script-src 'self'", "connect-src 'self'", "frame-ancestors 'none'"} {
+	for _, want := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'none'",
+		// The live updates' WebSocket, to this server only.
+		"connect-src 'self' ws://example.com wss://example.com;"} {
 		if !strings.Contains(csp, want) {
 			t.Errorf("Content-Security-Policy %q lacks %q", csp, want)
+		}
+	}
+}
+
+// A page asked for by an odd name gets the policy without it, and only
+// 'self' for the WebSocket.
+func TestTheHostCantChangeThePolicy(t *testing.T) {
+	mux := newMux(t)
+	for host, want := range map[string]string{
+		"127.0.0.1:8080":               "connect-src 'self' ws://127.0.0.1:8080 wss://127.0.0.1:8080;",
+		"eranos.example":               "connect-src 'self' ws://eranos.example wss://eranos.example;",
+		"evil.example;script-src *":    "connect-src 'self';",
+		"[::1]:8080":                   "connect-src 'self';",
+		"a.example wss://evil.example": "connect-src 'self';",
+		"eranos.example:8080:9090":     "connect-src 'self';",
+	} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		csp := rec.Header().Get("Content-Security-Policy")
+		if !strings.Contains(csp, want) || strings.Count(csp, ";") != 8 {
+			t.Errorf("for %q: %q, want %q", host, csp, want)
 		}
 	}
 }

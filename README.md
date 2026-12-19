@@ -19,6 +19,7 @@ Eranos keeps one shared tab per house or trip. Anyone in it adds what they paid,
 - **Payments.** Record "Ali paid Mei RM585.80" and the balances follow.
 - **Fixing a mistake.** Tap an expense to change or delete it, or a payment to delete it. If someone else changed that expense while you had it open, your change is refused rather than saved over theirs, and the app shows you theirs.
 - **On the home screen.** The app can be added to a phone's home screen. Added from a group's page, it opens that group.
+- **Live.** While a group's page is open, what the others add, change or delete shows on it without reloading. If the connection drops, the page says so, and catches up once it's back. With Redis, this works across several servers.
 - **Safe retries.** Send an `Idempotency-Key` header and the same request is saved once, however many times it arrives.
 - **Kept in MySQL, or in memory.** Give it a MySQL database and the tab is kept there. Without one, everything is kept in memory and is gone when the server stops.
 - **No accounts.** The first time a link is opened on a phone, the app asks who you are, and the phone remembers.
@@ -32,7 +33,7 @@ go run ./cmd/eranos    # the API, at http://127.0.0.1:8080
 go test ./...          # the server's tests
 ```
 
-While the server runs, Vite serves the web app and passes `/api` on to it:
+While the server runs, Vite serves the web app and passes `/api` on to it, WebSockets included:
 
 ```powershell
 cd web
@@ -63,9 +64,18 @@ $env:ERANOS_TEST_MYSQL_DSN = "root:secret@tcp(127.0.0.1:3306)/eranos_test"
 go test ./internal/store/
 ```
 
+Live updates work without anything else when there's one server. To run several behind one address, give them all the same Redis in `ERANOS_REDIS_URL`, and each passes on its changes to the others' browsers. The tests that need Redis run when `ERANOS_TEST_REDIS_URL` names one. They use a channel of their own, and leave nothing behind.
+
+```powershell
+$env:ERANOS_REDIS_URL = "redis://127.0.0.1:6379/0"
+go run ./cmd/eranos
+$env:ERANOS_TEST_REDIS_URL = "redis://127.0.0.1:6379/0"
+go test ./internal/live/
+```
+
 ### With Docker
 
-Docker Compose runs the server, the web app and MySQL 8.4 together, with no Go, Node or MySQL to install:
+Docker Compose runs the server, the web app, MySQL 8.4 and Redis 8.12 together, with no Go, Node, MySQL or Redis to install:
 
 ```powershell
 docker compose up --build    # the app at http://127.0.0.1:8080, its data kept in MySQL
@@ -73,11 +83,12 @@ docker compose down          # stop, keeping the data
 docker compose down -v       # stop, and delete the data
 ```
 
-Both listen only on this computer, and MySQL is at 127.0.0.1:3306. Its password is `eranos`, for local use: set `ERANOS_DB_PASSWORD` (in a `.env` file, say) before the first start to choose another. MySQL also has a database for the store's tests:
+They listen only on this computer: MySQL is at 127.0.0.1:3306, and Redis at 127.0.0.1:6379. MySQL's password is `eranos`, for local use: set `ERANOS_DB_PASSWORD` (in a `.env` file, say) before the first start to choose another. MySQL also has a database for the store's tests, and Redis serves the live updates' tests:
 
 ```powershell
 $env:ERANOS_TEST_MYSQL_DSN = "eranos:eranos@tcp(127.0.0.1:3306)/eranos_test"
-go test ./internal/store/
+$env:ERANOS_TEST_REDIS_URL = "redis://127.0.0.1:6379/0"
+go test ./...
 ```
 
 ## Try it
@@ -133,6 +144,7 @@ All requests and answers are JSON. Amounts are strings with up to two decimals (
 | `GET /api/groups/{group}/payments` | Every payment, oldest first |
 | `DELETE /api/groups/{group}/payments/{payment}` | Deletes a payment |
 | `GET /api/groups/{group}/balances` | Everyone's balance, and the payments that would settle up |
+| `GET /api/groups/{group}/live` | A WebSocket that says each time the group changes |
 | `GET /healthz` | `ok` while the server is up |
 
 An expense's `split` is optional; without one it's shared equally by everyone. Otherwise it's one of:
@@ -143,9 +155,11 @@ An expense's `split` is optional; without one it's shared equally by everyone. O
 
 An expense has a `version`: 1 when it's added, and one more with each change. To change or delete it, send the version you read in an `If-Match` header, as its ETag: `If-Match: "1"`. If someone has changed it since, the answer is 412 and nothing is saved. A change answers with the expense and its new `ETag`, and sent again after it went through, it gets the same answer rather than a 412. A delete answers 204, with no body. Deleted expenses and payments drop out of the lists and the balances. A payment is never changed, so deleting one needs no version: if it was wrong, delete it and record the right one.
 
+The live WebSocket sends `{"type": "changed"}` each time something in the group is saved, and nothing else: to see what changed, read the group again. Read it again each time the connection opens, too, for anything missed while it was closed. Several changes close together may come as one message. The server pings every 30 seconds, and when it stops, it closes the connection with 1001 (going away): connect again, to another server if there is one. From a browser, it accepts a connection only for a page of its own, as the `Origin` header says.
+
 With the web app, the server also serves its pages: `/`, and `/g/{group}`, the address a group's link points to. Each group's page has a web app manifest of its own, at `/g/{group}/manifest.webmanifest`.
 
-Errors come back as `{"error": "..."}` in plain words. The status is 400 for a mistake in the request, 404 for an unknown group, expense or payment, 409 for a name already in the group, 412 for a change to an expense that someone has changed since, 422 for an `Idempotency-Key` reused with a different request, and 428 for a change without `If-Match`. A retried request that was already saved gets `200` and the original record, instead of `201`.
+Errors come back as `{"error": "..."}` in plain words. The status is 400 for a mistake in the request, 404 for an unknown group, expense or payment, 409 for a name already in the group, 412 for a change to an expense that someone has changed since, 422 for an `Idempotency-Key` reused with a different request, 428 for a change without `If-Match`, and 503 when no more browsers can watch the group live (100 on each server), or while the server is stopping. A retried request that was already saved gets `200` and the original record, instead of `201`.
 
 ## Decisions
 
@@ -159,7 +173,12 @@ Errors come back as `{"error": "..."}` in plain words. The status is 400 for a m
 - **The link is the key.** It's simple enough for a group of housemates, but the group ID is a secret. So logs record the route pattern (`/api/groups/{group}`), never the path.
 - **The database settles races, not the server.** In MySQL, unique indexes keep names and Idempotency-Keys unique, and adding someone locks the group's row so that the 50-person cap holds. If two copies of a request race, the index saves one, and the other reads back what was saved. Nothing depends on a lock inside one server, so several servers can share the database.
 - **Stopping lets requests finish.** On Ctrl+C, or when Docker stops it, the server takes no new requests and gives those in progress up to 5 seconds. If it has to cut any off, it logs a warning. Each write is one MySQL transaction, so it's saved whole or not at all, and resending it with its Idempotency-Key is safe. Compose waits 10 seconds before killing it, since Docker Desktop would otherwise kill it after 3.
-- **The app and the API share one server.** So there's one address and no CORS. Every page is sent with a Content-Security-Policy that lets it load and talk to nothing but that server, and with `Referrer-Policy: no-referrer`, so the browser never passes a group's secret link on to another site.
+- **The app and the API share one server.** So there's one address and no CORS. Every page is sent with a Content-Security-Policy that lets it load and talk to nothing but that server, and with `Referrer-Policy: no-referrer`, so the browser never passes a group's secret link on to another site. The policy's `'self'` should take in a WebSocket to the same server, but Safari hasn't always agreed, so the policy also names the server's own host for WebSockets.
+- **Live news is only a hint.** The WebSocket says only that a group changed, and the page reads the group again over the API: on each message, and each time it connects. So a lost message, or a dropped connection, can't leave a page wrong for long, only late. A server starts watching for a browser before the connection opens, so nothing saved once it's open is missed. The cost: the phone that made a change reads the group twice, once after saving and once on the news.
+- **Redis carries the news between servers.** Each server publishes "this group changed" on one channel, and passes on to its own browsers the news for the groups they watch. Redis pub/sub keeps nothing, so news sent while a server's connection to Redis is down is lost: when it reconnects, it tells every browser it has to read again.
+- **Saving never waits for the news.** News goes out in the background, with 10 seconds to get there, so a save takes as long with Redis down as up. A group has news on its way at most once at a time: changes saved meanwhile go out after it, together. So while Redis is down, the news can't pile up. In a test with Redis stopped, a save took 0.25 seconds where it had taken 2.6 when it waited.
+- **A slow browser can't hold the others up.** Each browser watching has room for one piece of news. News that comes while it's full is folded into it, since "the group changed" twice means the same as once.
+- **Stopping sends browsers away.** The server closes live connections with "going away", and they reconnect, to another server if there is one. It also waits for the last news to go out. A live connection outlasts the server's read and write timeouts, so those are cleared for it.
 - **Money stays exact in the browser too.** The app keeps amounts as sen in a `bigint`, reads them by the server's rules, and is tested against the server's own cases.
 - **Saving is safe to repeat.** Each form keeps one Idempotency-Key while its request stays the same, so a double tap, or a resend after an answer that never came, saves once. Change the request and it gets a new key, since the server refuses a key reused for another one.
 - **One set of tests for every store.** Any store must pass the same tests (`internal/store/storetest`), from names that differ only in case to fifty retries of one request arriving at once, and twenty changes to one expense. So a store that keeps the data in a database can't quietly behave differently from the one in memory.
@@ -174,11 +193,12 @@ internal/ledger/    Splitting, balances and settling up
 internal/store/     Groups, members, expenses and payments: in memory, or in MySQL
   migrations/       The MySQL tables, one change per file
   storetest/        The tests every store must pass
-internal/api/       The HTTP API
+internal/api/       The HTTP API, and its WebSocket
+internal/live/      Live updates: who watches which group, and news between servers over Redis
 internal/web/       Serves the web app's built files
 web/                The web app: React and TypeScript, built with Vite
 Dockerfile          The image: the app built with Node, and a static binary on distroless
-compose.yaml        The server and MySQL together, for Docker Compose
+compose.yaml        The server, MySQL and Redis together, for Docker Compose
 docker/             MySQL's first-start script, which adds the test database
 ```
 
@@ -187,7 +207,7 @@ docker/             MySQL's first-start script, which adds the test database
 1. Core ledger and REST API, in memory. **Done.**
 2. MySQL storage, with migrations, and Docker Compose to run it all with one command. **Done.**
 3. A phone-first web app: open the link, see your balance, add an expense in a few taps, fix a mistake, and keep it on the home screen. **Done**, in React and TypeScript.
-4. Live updates over WebSockets, so an expense added on one phone shows on the others. Redis pub/sub will let it work across more than one server.
+4. Live updates over WebSockets, so an expense added on one phone shows on the others, with Redis pub/sub to pass the news between servers. **Done.**
 5. Reminders: a queue (RabbitMQ) and a worker that nudges anyone who has owed money for a week.
 6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test.
 7. Deploy.

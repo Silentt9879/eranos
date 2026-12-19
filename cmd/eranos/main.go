@@ -10,11 +10,17 @@
 //
 // With ERANOS_WEB_DIR set to the folder of the web app's build (web/dist),
 // it serves the app too. Without it, it serves the API alone.
+//
+// With ERANOS_REDIS_URL set, such as "redis://127.0.0.1:6379/0", it passes
+// news of changes to the other servers through Redis, so the browsers
+// watching a group hear of a change saved through any server. Without it,
+// news reaches only the browsers watching through this one.
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -23,7 +29,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/Silentt9879/eranos/internal/api"
+	"github.com/Silentt9879/eranos/internal/live"
 	"github.com/Silentt9879/eranos/internal/store"
 )
 
@@ -50,7 +59,22 @@ func main() {
 		log.Error("opening the store", "err", err)
 		os.Exit(1)
 	}
-	handler, err := api.New(st, log, app)
+	redis.SetLogger(redisLog{log})
+	hub, news, closeLive, err := openLive(ctx)
+	if err != nil {
+		log.Error("starting live updates", "err", err)
+		os.Exit(1)
+	}
+	listening, stopListening := context.WithCancel(context.Background())
+	listened := make(chan struct{})
+	go func() {
+		defer close(listened)
+		if err := hub.Run(listening); err != nil {
+			log.Error("live updates from other servers stopped", "err", err)
+		}
+	}()
+
+	handler, err := api.New(st, hub, log, app)
 	if err != nil {
 		log.Error("serving the web app", "err", err)
 		os.Exit(1)
@@ -71,13 +95,20 @@ func main() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		// Browsers watching a group are told to reconnect, which they do, to
+		// another server if there is one. Shutdown doesn't wait for their
+		// connections, or for news of the last changes to go out: Wait does.
+		hub.Close()
 		if err := srv.Shutdown(shutdown); err != nil {
 			// Each write is one transaction: saved whole, or not at all.
 			log.Warn("cut off requests still in progress", "err", err)
 		}
+		if err := hub.Wait(shutdown); err != nil {
+			log.Warn("cut off live connections still closing, or news still going out", "err", err)
+		}
 	}()
 
-	log.Info("listening", "url", "http://"+addr, "storage", storage, "web", webApp)
+	log.Info("listening", "url", "http://"+addr, "storage", storage, "web", webApp, "live", news)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Error("server stopped", "err", err)
 		os.Exit(1)
@@ -85,10 +116,60 @@ func main() {
 	// ListenAndServe returns as soon as shutting down starts. Wait for the
 	// requests in progress to finish before closing the store they use.
 	<-finished
+	stopListening()
+	<-listened
+	if err := closeLive(); err != nil {
+		log.Error("closing the connection to Redis", "err", err)
+	}
 	if err := closeStore(); err != nil {
 		log.Error("closing the store", "err", err)
 	}
 	log.Info("stopped")
+}
+
+// openLive connects to the Redis that ERANOS_REDIS_URL names, to pass news
+// of changes between servers, or keeps news to this server when it isn't
+// set. It also says, for the log, how news travels: never the URL, which
+// may hold a password.
+func openLive(ctx context.Context) (hub *live.Hub, news string, closeLive func() error, err error) {
+	url := os.Getenv("ERANOS_REDIS_URL")
+	if url == "" {
+		return live.NewHub(nil), "this server only", func() error { return nil }, nil
+	}
+	opt, err := redis.ParseURL(url)
+	if err != nil {
+		// Not err: it may quote the URL, password and all.
+		return nil, "", nil, errors.New("ERANOS_REDIS_URL isn't a Redis URL (one looks like redis://host:6379/0)")
+	}
+	client := redis.NewClient(opt)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	// Redis may still be starting: ask until it answers.
+	for {
+		err := client.Ping(ctx).Err()
+		if err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			client.Close()
+			return nil, "", nil, fmt.Errorf("connecting to Redis: %w", err)
+		case <-time.After(time.Second):
+		}
+	}
+	bus, err := live.NewRedis(ctx, client, "eranos:changes")
+	if err != nil {
+		client.Close()
+		return nil, "", nil, fmt.Errorf("subscribing in Redis: %w", err)
+	}
+	return live.NewHub(bus), "Redis", client.Close, nil
+}
+
+// redisLog writes go-redis's own messages to the server's log.
+type redisLog struct{ log *slog.Logger }
+
+func (l redisLog) Printf(_ context.Context, format string, v ...any) {
+	l.log.Warn(fmt.Sprintf(format, v...), "from", "go-redis")
 }
 
 // openStore opens the MySQL database that ERANOS_MYSQL_DSN names, or makes a

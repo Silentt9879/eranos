@@ -7,11 +7,13 @@
 // Requests that add something accept an Idempotency-Key header, so a
 // double tap or a retry saves once. Changing or deleting an expense needs
 // an If-Match header with the version it was read at, so that a change
-// someone else made meanwhile isn't overwritten unseen.
+// someone else made meanwhile isn't overwritten unseen. A browser can keep
+// a WebSocket open to hear when its group changes.
 package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,7 +29,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/coder/websocket"
+
 	"github.com/Silentt9879/eranos/internal/ledger"
+	"github.com/Silentt9879/eranos/internal/live"
 	"github.com/Silentt9879/eranos/internal/money"
 	"github.com/Silentt9879/eranos/internal/store"
 	"github.com/Silentt9879/eranos/internal/web"
@@ -39,14 +44,16 @@ var myt = time.FixedZone("MYT", 8*60*60)
 
 type server struct {
 	store store.Store
+	hub   *live.Hub
 	log   *slog.Logger
 	now   func() time.Time
 }
 
 // New returns the server's handler: the API, and the web app when app holds
-// its built files. With app nil, it serves the API alone.
-func New(s store.Store, log *slog.Logger, app fs.FS) (http.Handler, error) {
-	srv := &server{store: s, log: log, now: time.Now}
+// its built files. With app nil, it serves the API alone. Each change saved
+// to a group is passed on through hub, to the browsers watching it.
+func New(s store.Store, hub *live.Hub, log *slog.Logger, app fs.FS) (http.Handler, error) {
+	srv := &server{store: live.Publishing(s, hub, log), hub: hub, log: log, now: time.Now}
 	mux := http.NewServeMux()
 	if app != nil {
 		if err := web.Register(mux, app); err != nil {
@@ -65,6 +72,7 @@ func New(s store.Store, log *slog.Logger, app fs.FS) (http.Handler, error) {
 	mux.Handle("POST /api/groups/{group}/payments", srv.handle(srv.addPayment))
 	mux.Handle("DELETE /api/groups/{group}/payments/{payment}", srv.handle(srv.deletePayment))
 	mux.Handle("GET /api/groups/{group}/balances", srv.handle(srv.balances))
+	mux.HandleFunc("GET /api/groups/{group}/live", srv.watch)
 	return srv.logRequests(mux), nil
 }
 
@@ -75,23 +83,29 @@ type handlerFunc func(w http.ResponseWriter, r *http.Request) (int, any, error)
 func (s *server) handle(h handlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		status, body, err := h(w, r)
-		if err != nil {
-			status = statusOf(err)
-			msg := err.Error()
-			if status == http.StatusInternalServerError {
-				s.log.Error("request failed", "route", r.Pattern, "err", err)
-				msg = "something went wrong on our side"
-			}
-			body = map[string]string{"error": msg}
-		}
-		if status == http.StatusNoContent {
-			w.WriteHeader(status)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		json.NewEncoder(w).Encode(body)
+		s.answer(w, r, status, body, err)
 	})
+}
+
+// answer sends body as JSON with status, or, if err isn't nil, the status
+// and message err calls for.
+func (s *server) answer(w http.ResponseWriter, r *http.Request, status int, body any, err error) {
+	if err != nil {
+		status = statusOf(err)
+		msg := err.Error()
+		if status == http.StatusInternalServerError {
+			s.log.Error("request failed", "route", r.Pattern, "err", err)
+			msg = "something went wrong on our side"
+		}
+		body = map[string]string{"error": msg}
+	}
+	if status == http.StatusNoContent {
+		w.WriteHeader(status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(body)
 }
 
 // errNoIfMatch is a change to an expense sent without the version it was
@@ -122,6 +136,8 @@ func statusOf(err error) int {
 		return http.StatusPreconditionFailed
 	case errors.Is(err, errNoIfMatch):
 		return http.StatusPreconditionRequired
+	case errors.Is(err, live.ErrTooManyWatchers), errors.Is(err, live.ErrStopping):
+		return http.StatusServiceUnavailable
 	case errors.As(err, &bad),
 		errors.Is(err, store.ErrNotMember),
 		errors.Is(err, store.ErrGroupFull),
@@ -488,6 +504,88 @@ func (s *server) balances(_ http.ResponseWriter, r *http.Request) (int, any, err
 	return http.StatusOK, map[string]any{"balances": bal, "settleUp": settle}, nil
 }
 
+// pingEvery is how often a watching browser is pinged. A connection that
+// carries nothing for long may be dropped on the way, by a phone network
+// or a proxy, and a browser that has gone without closing its connection
+// is found when it doesn't answer.
+var pingEvery = 30 * time.Second
+
+// answerWithin is how long a watching browser has to take a message, or
+// answer a ping, before it's taken to be gone.
+var answerWithin = 10 * time.Second
+
+// changed is the message a watching browser gets when its group changes.
+var changed = []byte(`{"type":"changed"}`)
+
+// watch keeps a WebSocket open to a browser, and tells it each time the
+// group changes. It sends nothing else: the browser reads the group again.
+func (s *server) watch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("group")
+	if _, err := s.store.Group(r.Context(), id); err != nil {
+		s.answer(w, r, 0, nil, err)
+		return
+	}
+	// Watch before the connection is open, so that no change made once the
+	// browser hears it's open is missed.
+	watcher, err := s.hub.Watch(id)
+	if err != nil {
+		s.answer(w, r, 0, nil, err)
+		return
+	}
+	defer watcher.Stop()
+
+	// The server's read and write timeouts are for requests, and would cut
+	// off a connection that stays open. net/http's documentation leaves
+	// clearing them to whoever takes over the connection. (Go 1.27 clears
+	// them itself, but doesn't promise to.)
+	rc := http.NewResponseController(w)
+	if err := errors.Join(rc.SetReadDeadline(time.Time{}), rc.SetWriteDeadline(time.Time{})); err != nil {
+		s.answer(w, r, 0, nil, fmt.Errorf("keeping the connection open: %w", err))
+		return
+	}
+	// Accept refuses a request from a page on another site, which a
+	// browser shows in the Origin header.
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return // Accept has answered
+	}
+	defer conn.CloseNow()
+	// The browser sends nothing, but reading is how its pongs, and its
+	// closing the connection, are heard. ctx ends when the connection does.
+	ctx := conn.CloseRead(r.Context())
+
+	ping := time.NewTicker(pingEvery)
+	defer ping.Stop()
+	for {
+		select {
+		case _, open := <-watcher.Changes:
+			if !open {
+				// The browser reconnects, to another server if there is one.
+				conn.Close(websocket.StatusGoingAway, "the server is stopping")
+				return
+			}
+			if err := within(ctx, answerWithin, func(ctx context.Context) error {
+				return conn.Write(ctx, websocket.MessageText, changed)
+			}); err != nil {
+				return
+			}
+		case <-ping.C:
+			if err := within(ctx, answerWithin, conn.Ping); err != nil {
+				return
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// within runs f with a context that ends after d.
+func within(ctx context.Context, d time.Duration, f func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	return f(ctx)
+}
+
 // logRequests logs each request by its route pattern, never its path: a
 // path holds a group's ID, which is the secret in its link.
 func (s *server) logRequests(next http.Handler) http.Handler {
@@ -512,3 +610,7 @@ func (r *statusRecorder) WriteHeader(status int) {
 	r.status = status
 	r.ResponseWriter.WriteHeader(status)
 }
+
+// Unwrap gives the ResponseWriter underneath, so that a WebSocket can take
+// over the connection, and http.ResponseController can reach it.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }

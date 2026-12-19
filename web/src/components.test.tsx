@@ -1,13 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AddExpense, EditExpense } from "./AddExpense";
 import { timing, type Expense, type Group, type Payment } from "./api";
 import { today } from "./dates";
+import { FakeSocket } from "./fakeSocket";
 import { GroupPage } from "./GroupPage";
 import { Home } from "./Home";
+import { liveTiming } from "./live";
 import { PaymentDetails } from "./RecordPayment";
 import { savedGroups, whoAmI } from "./storage";
 
@@ -86,6 +88,10 @@ beforeEach(() => {
     return key in answers ? answer(200, answers[key]) : answer(404, { error: "not found" });
   });
   vi.stubGlobal("fetch", fetchMock);
+  liveTiming.settle = 0;
+  liveTiming.retryDelays = [0];
+  FakeSocket.reset();
+  vi.stubGlobal("WebSocket", FakeSocket);
 });
 
 afterEach(() => {
@@ -106,6 +112,11 @@ function posts() {
   return sent("POST");
 }
 
+/** reads counts the GETs of path. */
+function reads(path: string) {
+  return fetchMock.mock.calls.filter(([p, init]) => p === path && (init?.method ?? "GET") === "GET").length;
+}
+
 describe("a group's page", () => {
   it("shows where you stand, what would settle it, and what happened", async () => {
     localStorage.setItem("eranos.groups", JSON.stringify([{ id: "G1", name: "House", me: "JAY" }]));
@@ -124,6 +135,52 @@ describe("a group's page", () => {
     expect(items).toEqual(["Rent, December", "Electricity, November"]);
     // The phone now remembers the group by its real name.
     expect(savedGroups()[0]).toEqual({ id: "G1", name: "Sri Petaling house", me: "JAY" });
+  });
+
+  it("shows a change made on another phone as it happens", async () => {
+    localStorage.setItem("eranos.groups", JSON.stringify([{ id: "G1", name: "House", me: "JAY" }]));
+    const before = answers["GET /api/groups/G1/balances"];
+    try {
+      wrap(<GroupPage id="G1" />);
+      expect(await screen.findByText("You owe RM928.40")).toBeTruthy();
+      expect(FakeSocket.last.url).toMatch(/\/api\/groups\/G1\/live$/);
+
+      // Connected, it reads what changed while it was connecting.
+      act(() => FakeSocket.last.open());
+      await waitFor(() => expect(reads("/api/groups/G1/balances")).toBe(2));
+
+      // Mei pays RM128.40 of Jay's share of the rent back to him, elsewhere.
+      answers["GET /api/groups/G1/balances"] = {
+        balances: [
+          { member: "JAY", amount: "-800.00" },
+          { member: "ALI", amount: "-585.80" },
+          { member: "MEI", amount: "1385.80" },
+        ],
+        settleUp: [
+          { from: "JAY", to: "MEI", amount: "800.00" },
+          { from: "ALI", to: "MEI", amount: "585.80" },
+        ],
+      };
+      act(() => FakeSocket.last.tell());
+      expect(await screen.findByText("You owe RM800.00")).toBeTruthy();
+    } finally {
+      answers["GET /api/groups/G1/balances"] = before;
+    }
+  });
+
+  it("says when it isn't getting changes from the others", async () => {
+    localStorage.setItem("eranos.groups", JSON.stringify([{ id: "G1", name: "House", me: "JAY" }]));
+    wrap(<GroupPage id="G1" />);
+    await screen.findByText("You owe RM928.40");
+    const status = screen.getByRole("status");
+    act(() => FakeSocket.last.open());
+    expect(status.textContent).toBe("");
+
+    act(() => FakeSocket.last.drop());
+    expect(status.textContent).toBe("Not getting changes from the others right now. Reconnecting…");
+    await waitFor(() => expect(FakeSocket.made).toHaveLength(2));
+    act(() => FakeSocket.last.open());
+    expect(status.textContent).toBe("");
   });
 
   it("asks who you are the first time, and remembers", async () => {

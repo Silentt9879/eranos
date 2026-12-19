@@ -1,8 +1,9 @@
-# Eranos's API with MySQL. Start both with:  docker compose up --build
+# Eranos's API with MySQL, and Redis to pass news of changes between
+# servers. Start them all with:  docker compose up --build
 #
-# The API is at http://127.0.0.1:8080, and MySQL at 127.0.0.1:3306. Both
-# listen only on this computer. The data is kept in the mysql-data volume
-# until "docker compose down -v".
+# The API is at http://127.0.0.1:8080, MySQL at 127.0.0.1:3306, and Redis
+# at 127.0.0.1:6379. They listen only on this computer. The data is kept in
+# the mysql-data volume until "docker compose down -v".
 #
 # The database password is for local use. To choose another, set
 # ERANOS_DB_PASSWORD, in a .env file beside this one, say. It only takes
@@ -16,10 +17,13 @@ services:
     build: .
     environment:
       ERANOS_MYSQL_DSN: "eranos:${ERANOS_DB_PASSWORD:-eranos}@tcp(mysql:3306)/eranos"
+      ERANOS_REDIS_URL: "redis://redis:6379/0"
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
       mysql:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     restart: unless-stopped
     # On stop, the API gives requests in progress up to 5 seconds to finish.
@@ -52,6 +56,20 @@ services:
     # Let MySQL finish writing its data out before Docker kills it: killed,
     # it has to recover on the next start. It takes about a second now.
     stop_grace_period: 30s
+
+  redis:
+    image: redis:8.12-alpine
+    # Redis only carries news between servers here: it keeps nothing, so
+    # it saves nothing to disk.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
 
 volumes:
   mysql-data:
