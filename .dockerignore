@@ -6,6 +6,7 @@
 Dockerfile
 compose.yaml
 docker/
+docs/
 README.md
 
 # Never send these: local notes, secrets and builds.
