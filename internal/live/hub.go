@@ -40,7 +40,8 @@ type Bus interface {
 // Hub passes news of changes to the browsers watching each group through
 // this server. Its methods are safe to call from many goroutines at once.
 type Hub struct {
-	bus Bus // nil when this is the only server
+	bus     Bus // nil when this is the only server
+	metrics *Metrics
 
 	mu       sync.Mutex
 	watchers map[string]map[*Watcher]struct{}
@@ -54,9 +55,10 @@ type Hub struct {
 }
 
 // NewHub returns a Hub that passes news on through bus, or, with bus nil,
-// only to the browsers watching through this server.
-func NewHub(bus Bus) *Hub {
-	return &Hub{bus: bus, watchers: map[string]map[*Watcher]struct{}{}}
+// only to the browsers watching through this server. It counts what it does
+// in m, unless m is nil.
+func NewHub(bus Bus, m *Metrics) *Hub {
+	return &Hub{bus: bus, metrics: m, watchers: map[string]map[*Watcher]struct{}{}}
 }
 
 // Publish passes on that a group changed.
@@ -109,6 +111,7 @@ func (h *Hub) Watch(group string) (*Watcher, error) {
 	}
 	h.watchers[group][w] = struct{}{}
 	h.active.Add(1)
+	h.metrics.watching(1)
 	return w, nil
 }
 
@@ -123,6 +126,7 @@ func (w *Watcher) Stop() {
 				delete(h.watchers, w.group)
 			}
 			close(w.changes)
+			h.metrics.watching(-1)
 		}
 		h.mu.Unlock()
 		h.active.Done()
@@ -151,6 +155,7 @@ func (h *Hub) changed(group string) {
 func (h *Hub) missed() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.metrics.resynced()
 	for _, group := range h.watchers {
 		for w := range group {
 			tell(w)
@@ -177,6 +182,7 @@ func (h *Hub) Close() {
 		for w := range group {
 			close(w.changes)
 		}
+		h.metrics.watching(-len(group))
 	}
 	h.watchers = map[string]map[*Watcher]struct{}{}
 }

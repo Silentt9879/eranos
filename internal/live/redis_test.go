@@ -54,7 +54,7 @@ func hubOn(t *testing.T, client *redis.Client, channel string) *Hub {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHub(bus)
+	h := NewHub(bus, nil)
 	go h.Run(t.Context())
 	return h
 }

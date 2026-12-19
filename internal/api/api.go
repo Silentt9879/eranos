@@ -47,6 +47,7 @@ type server struct {
 	store     store.Store
 	hub       *live.Hub
 	log       *slog.Logger
+	metrics   *Metrics
 	now       func() time.Time
 	reminders bool
 
@@ -62,12 +63,17 @@ type Options struct {
 	// Reminders says that a worker (cmd/eranos-worker) sends reminders, from
 	// the same database: the app offers them only then.
 	Reminders bool
+	// Metrics count the requests. Nil counts nothing.
+	Metrics *Metrics
 }
 
 // New returns the server's handler. Each change saved to a group is passed
 // on through hub, to the browsers watching it.
 func New(s store.Store, hub *live.Hub, log *slog.Logger, opt Options) (http.Handler, error) {
-	srv := &server{store: live.Publishing(s, hub, log), hub: hub, log: log, now: time.Now, reminders: opt.Reminders}
+	srv := &server{
+		store: live.Publishing(s, hub, log), hub: hub, log: log, metrics: opt.Metrics,
+		now: time.Now, reminders: opt.Reminders,
+	}
 	mux := http.NewServeMux()
 	if opt.App != nil {
 		if err := web.Register(mux, opt.App); err != nil {
@@ -603,18 +609,20 @@ func within(ctx context.Context, d time.Duration, f func(context.Context) error)
 	return f(ctx)
 }
 
-// logRequests logs each request by its route pattern, never its path: a
-// path holds a group's ID, which is the secret in its link.
+// logRequests logs and counts each request by its route pattern, never its
+// path: a path holds a group's ID, which is the secret in its link.
 func (s *server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
+		took := time.Since(start)
 		route := r.Pattern
 		if route == "" {
 			route = "(no route)"
 		}
-		s.log.Info("request", "route", route, "status", rec.status, "took", time.Since(start).Round(time.Microsecond))
+		s.metrics.request(route, rec.status, took)
+		s.log.Info("request", "route", route, "status", rec.status, "took", took.Round(time.Microsecond))
 	})
 }
 

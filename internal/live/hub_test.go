@@ -30,7 +30,7 @@ func watch(t *testing.T, h *Hub, group string) *Watcher {
 
 // News of a change reaches everyone watching that group, and nobody else.
 func TestNewsReachesTheGroupsWatchers(t *testing.T) {
-	h := NewHub(nil)
+	h := NewHub(nil, nil)
 	a1, a2, b := watch(t, h, "A"), watch(t, h, "A"), watch(t, h, "B")
 
 	if err := h.Publish(t.Context(), "A"); err != nil {
@@ -48,7 +48,7 @@ func TestNewsReachesTheGroupsWatchers(t *testing.T) {
 // that comes while some is waiting adds nothing, since either way the
 // browser reads the group again.
 func TestNewsNeverWaits(t *testing.T) {
-	h := NewHub(nil)
+	h := NewHub(nil, nil)
 	w := watch(t, h, "A")
 	done := make(chan struct{})
 	go func() {
@@ -72,7 +72,7 @@ func TestNewsNeverWaits(t *testing.T) {
 
 // A watcher that stops leaves nothing behind, and stopping twice is safe.
 func TestStoppingLeavesNothingBehind(t *testing.T) {
-	h := NewHub(nil)
+	h := NewHub(nil, nil)
 	w, err := h.Watch("A")
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestStoppingLeavesNothingBehind(t *testing.T) {
 // One server lets at most MaxWatchers browsers watch a group, and a place
 // frees up when one stops. Other groups aren't affected.
 func TestAGroupHasAtMostMaxWatchers(t *testing.T) {
-	h := NewHub(nil)
+	h := NewHub(nil, nil)
 	var first *Watcher
 	for i := range MaxWatchers {
 		w := watch(t, h, "A")
@@ -116,7 +116,7 @@ func TestAGroupHasAtMostMaxWatchers(t *testing.T) {
 // Closing tells every watcher the server is stopping, turns new ones away,
 // and Wait waits for the watchers to stop.
 func TestCloseTellsEveryoneAndWaits(t *testing.T) {
-	h := NewHub(nil)
+	h := NewHub(nil, nil)
 	a, b := watch(t, h, "A"), watch(t, h, "B")
 	h.Close()
 	for _, w := range []*Watcher{a, b} {
@@ -198,7 +198,7 @@ func (b *memBus) lose() {
 func TestABusCarriesNewsBetweenServers(t *testing.T) {
 	bus := &memBus{}
 	bus.ready.Add(2)
-	one, two := NewHub(bus), NewHub(bus)
+	one, two := NewHub(bus, nil), NewHub(bus, nil)
 	for _, h := range []*Hub{one, two} {
 		go h.Run(t.Context())
 	}
@@ -224,7 +224,7 @@ func TestABusCarriesNewsBetweenServers(t *testing.T) {
 
 // Watching, stopping and publishing all at once, from many goroutines.
 func TestAllAtOnce(t *testing.T) {
-	h := NewHub(nil)
+	h := NewHub(nil, nil)
 	var wg sync.WaitGroup
 	for i := range 20 {
 		wg.Go(func() {
@@ -251,7 +251,7 @@ func TestAllAtOnce(t *testing.T) {
 // Wait copes with news setting out while it waits, as it may when a server
 // stops with requests still running, and waits for that news too.
 func TestWaitWhileNewsComesAndGoes(t *testing.T) {
-	h := NewHub(nil)
+	h := NewHub(nil, nil)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

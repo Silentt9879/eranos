@@ -18,6 +18,9 @@
 // To try it out, ERANOS_REMIND_AFTER says how long someone must owe money
 // to be reminded, instead of a week, such as "2m", and ERANOS_REMIND_HOURS
 // says when reminders are sent, in Malaysian time, instead of "10-20".
+//
+// With ERANOS_METRICS_ADDR set, such as "127.0.0.1:2113", it serves metrics
+// for Prometheus at that address, on /metrics.
 package main
 
 import (
@@ -31,6 +34,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Silentt9879/eranos/internal/metrics"
 	"github.com/Silentt9879/eranos/internal/push"
 	"github.com/Silentt9879/eranos/internal/queue"
 	"github.com/Silentt9879/eranos/internal/remind"
@@ -78,7 +82,9 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 	defer db.Close()
-	broker, err := queue.Open(starting, url, queue.Options{}, log)
+	reg := metrics.NewRegistry()
+	metrics.MySQL(reg, db.Stats)
+	broker, err := queue.Open(starting, url, queue.Options{Metrics: queue.NewMetrics(reg)}, log)
 	if err != nil {
 		return err
 	}
@@ -88,9 +94,27 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("reading the server's key for push services: %w", err)
 	}
 
-	scheduler := &remind.Scheduler{Store: db, Queue: broker, Rules: rules, Log: log}
-	worker := &remind.Worker{Store: db, Sender: &push.Sender{Keys: keys, Contact: contact}, Rules: rules, Log: log}
-	log.Info("sending reminders", "after", rules.After, "hours", rules.Hours.String(), "contact", contact != "")
+	metricsAt := "off"
+	if addr := os.Getenv("ERANOS_METRICS_ADDR"); addr != "" {
+		_, stopMetrics, err := metrics.Serve(addr, reg, log)
+		if err != nil {
+			return fmt.Errorf("ERANOS_METRICS_ADDR: %w", err)
+		}
+		// Once the reminders in progress are finished, as run returns.
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := stopMetrics(ctx); err != nil {
+				log.Warn("cut off a request for metrics", "err", err)
+			}
+		}()
+		metricsAt = "http://" + addr + "/metrics"
+	}
+
+	m := remind.NewMetrics(reg)
+	scheduler := &remind.Scheduler{Store: db, Queue: broker, Rules: rules, Log: log, Metrics: m}
+	worker := &remind.Worker{Store: db, Sender: &push.Sender{Keys: keys, Contact: contact}, Rules: rules, Log: log, Metrics: m}
+	log.Info("sending reminders", "after", rules.After, "hours", rules.Hours.String(), "contact", contact != "", "metrics", metricsAt)
 	var wg sync.WaitGroup
 	wg.Go(func() { scheduler.Run(ctx, time.Minute) })
 	wg.Go(func() { broker.Consume(ctx, worker.Handle) })

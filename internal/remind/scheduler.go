@@ -23,6 +23,8 @@ type Scheduler struct {
 	Queue Queue
 	Rules Rules
 	Log   *slog.Logger
+	// Metrics count the checks. Nil counts nothing.
+	Metrics *Metrics
 	// Now is the time. Nil means time.Now.
 	Now func() time.Time
 }
@@ -117,6 +119,7 @@ func (s *Scheduler) Run(ctx context.Context, every time.Duration) {
 		check, cancel := context.WithTimeout(ctx, every)
 		n, err := s.Check(check)
 		cancel()
+		s.Metrics.checked(n, err, ctx.Err() != nil)
 		switch {
 		case err != nil && ctx.Err() == nil:
 			s.Log.Error("checking who is due a reminder", "queued", n, "err", err)

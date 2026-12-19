@@ -107,6 +107,7 @@ func (p *publishing) send(groupID string) {
 		ctx, cancel := context.WithTimeout(context.Background(), publishWithin)
 		err := p.hub.Publish(ctx, groupID)
 		cancel()
+		p.hub.metrics.newsWent(err)
 		if err != nil {
 			p.log.Warn("couldn't pass on a change to the browsers watching", "err", err)
 		}

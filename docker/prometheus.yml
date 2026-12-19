@@ -1,0 +1,27 @@
+# Prometheus's settings under Compose: every 15 seconds it collects the
+# metrics of the API, the worker and RabbitMQ's queues, over Compose's own
+# network. See them at http://127.0.0.1:9090.
+
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  # Requests, live updates and MySQL's connections, with Go's own metrics.
+  - job_name: api
+    static_configs:
+      - targets: ["api:2112"]
+
+  # Checks for reminders due, jobs from the queue, and what push services
+  # said.
+  - job_name: worker
+    static_configs:
+      - targets: ["worker:2112"]
+
+  # How many reminders wait on each queue, and who's taking them. RabbitMQ
+  # serves these through its Prometheus plugin, on by default in its image.
+  - job_name: rabbitmq
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics, queue_consumer_count]
+    static_configs:
+      - targets: ["rabbitmq:15692"]

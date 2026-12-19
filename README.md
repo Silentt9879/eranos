@@ -27,6 +27,7 @@ In a shared house, the rent, electricity, Wi-Fi and groceries get paid by whoeve
 - The app can be added to a phone's home screen. Added from a group's page, it opens that group
 - A JSON REST API, where a request sent again with the same `Idempotency-Key` is saved once, however many times it arrives
 - The tab is kept in MySQL, or, with no database, in memory, until the server stops
+- Metrics for Prometheus: requests by route, status and time, live connections, reminders, jobs on the queue, and MySQL's connections. Compose runs Prometheus to collect them
 
 ## How the money works
 
@@ -49,7 +50,7 @@ The rules live in [`internal/money/money.go`](internal/money/money.go) and [`int
 
 ## How it keeps a group private
 
-- **The link is the key.** It's simple enough for a group of housemates, but the group's ID is a secret. So logs record the route pattern (`/api/groups/{group}`), never the path.
+- **The link is the key.** It's simple enough for a group of housemates, but the group's ID is a secret. So logs and metrics record the route pattern (`/api/groups/{group}`), never the path.
 - **The app and the API share one server.** So there's one address and no CORS. Every page is sent with a Content-Security-Policy that lets it load and talk to nothing but that server, and with `Referrer-Policy: no-referrer`, so the browser never passes a group's link on to another site. The policy's `'self'` should take in a WebSocket to the same server, but Safari hasn't always agreed, so the policy also names the server's own host for WebSockets.
 - **Push services see nothing of the tab.** Each reminder is encrypted for the browser (RFC 8291, checked against the RFC's own example), and signed with the server's key (VAPID, RFC 8292), which the database keeps for every server and worker. The push service sees only a hash, to replace an older reminder still waiting.
 - **Push goes only to push services.** Anyone with a group's link can name a browser's endpoint, so reminders go only to the push services of Chrome, Firefox, Edge and Safari, over https, following no redirects. A made-up endpoint can't aim the worker at anything else.
@@ -77,6 +78,16 @@ The code is in [`internal/remind`](internal/remind), [`internal/queue`](internal
 - **The app turns reminders on per group.** One push subscription serves every group a browser reminds you in. The phone keeps which groups those are, tells the server again each time a group's page opens, as browsers renew subscriptions, and drops the subscription with its last group. Saying you're someone else turns your reminders off.
 - **A group's page installs as that group.** Each group's page names a web app manifest that starts at that page. An iPhone keeps a home screen app's storage apart from Safari's, so an app that always opened on the home page wouldn't know any groups there. On Android the storage is shared, so either works.
 
+## How it's monitored
+
+The code is in [`internal/metrics`](internal/metrics/metrics.go), with each package's own metrics beside its code, and Prometheus's settings are in [`docker/prometheus.yml`](docker/prometheus.yml):
+
+- **The metrics have an address of their own.** With `ERANOS_METRICS_ADDR` set, the server and the worker serve `/metrics` there, apart from the app, so putting the app online doesn't put its metrics online. Under Compose they're served on Compose's own network only, and Prometheus collects them every 15 seconds, with how many reminders wait on each RabbitMQ queue, and how many workers take from it.
+- **No metric names a group or a person.** Requests are counted and timed by their route pattern, as the logs record them. So a group's ID never shows in the metrics, and the number of series stays the same however many groups there are. CI checks that the API's metrics hold neither the ID of the group it made nor that of anyone in it.
+- **What's counted.** Requests by route and status, and how long they took. Browsers watching live, news passed on or lost, and the times every page was told to read again. MySQL's connections, and waits for one. Checks for who is due a reminder, reminders queued, and what push services said of each. Jobs by what became of them, how long they took, and whether the worker is taking jobs at all. With Go's own: memory, goroutines and garbage collection.
+- **Counts start at 0.** A count of failures that only appeared with the first failure couldn't be graphed, or alerted on, before it. So every result is there from the start, at 0. Counts by route and status can't all be listed in advance, so Compose has Prometheus put a 0 where the Go client says each began. Without it, `rate()` would miss a route's first requests.
+- **A WebSocket is counted, not timed.** It stays open as long as its page, so its time would swamp the requests'.
+
 ## Tech stack
 
 - Go 1.27, with the standard library's router and no web framework
@@ -84,9 +95,10 @@ The code is in [`internal/remind`](internal/remind), [`internal/queue`](internal
 - Redis 8.12 pub/sub, carrying live news between servers, and WebSockets (`coder/websocket`)
 - RabbitMQ 4.2, for the reminders' queue, with a retry queue and a failed queue
 - Web Push written without a library: encryption (RFC 8291) and VAPID signing (RFC 8292)
+- Prometheus 3.17, collecting metrics made with its official Go client (`client_golang`)
 - React 19 and TypeScript, built with Vite, with TanStack Query
 - Go's own testing package for the server, and Vitest with Testing Library for the app
-- Docker: an image of about 35 MB on distroless, and Docker Compose to run everything with one command
+- Docker: an image of about 42 MB on distroless, and Docker Compose to run everything with one command
 - GitHub Actions runs the formatting check, `go vet`, the tests with the race detector, `govulncheck`, the app's tests and build, and tries out the image, on every push to `main` and every pull request
 
 ## Running it locally
@@ -95,7 +107,7 @@ The code is in [`internal/remind`](internal/remind), [`internal/queue`](internal
 
 You need only Docker (`winget install Docker.DockerDesktop` on Windows).
 
-1. Get the code, and start the server, the worker, MySQL 8.4, Redis 8.12 and RabbitMQ 4.2 together:
+1. Get the code, and start the server, the worker, MySQL 8.4, Redis 8.12, RabbitMQ 4.2 and Prometheus 3.17 together:
 
    ```bash
    git clone https://github.com/Silentt9879/eranos.git
@@ -107,7 +119,7 @@ You need only Docker (`winget install Docker.DockerDesktop` on Windows).
 
 `docker compose down` stops it all and keeps the data, and `docker compose down -v` deletes the data too.
 
-Everything listens only on this computer: MySQL at 127.0.0.1:3306, Redis at 127.0.0.1:6379, and RabbitMQ at 127.0.0.1:5672, with its management page at http://127.0.0.1:15672. The passwords of MySQL and RabbitMQ are `eranos`, for local use. To choose others, set `ERANOS_DB_PASSWORD` and `ERANOS_MQ_PASSWORD` in a `.env` file beside `compose.yaml` before the first start. Set `ERANOS_PUSH_CONTACT` there too (see below).
+Everything listens only on this computer: MySQL at 127.0.0.1:3306, Redis at 127.0.0.1:6379, RabbitMQ at 127.0.0.1:5672, with its management page at http://127.0.0.1:15672, and Prometheus at http://127.0.0.1:9090. There, `sum by (route) (rate(eranos_http_requests_total[5m]))` gives the requests a second on each route. The passwords of MySQL and RabbitMQ are `eranos`, for local use. To choose others, set `ERANOS_DB_PASSWORD` and `ERANOS_MQ_PASSWORD` in a `.env` file beside `compose.yaml` before the first start. Set `ERANOS_PUSH_CONTACT` there too (see below).
 
 ### Without Docker
 
@@ -139,6 +151,7 @@ The server and the worker take their settings from environment variables:
 | Variable | For | What it does |
 | --- | --- | --- |
 | `ERANOS_MYSQL_DSN` | Both | Keeps the tab in this MySQL database, such as `eranos:secret@tcp(127.0.0.1:3306)/eranos`, instead of in memory. The database must exist (`CREATE DATABASE eranos`), and the server creates its tables, and updates them when a new version needs it |
+| `ERANOS_METRICS_ADDR` | Both | Serves metrics for Prometheus at this address, on `/metrics`, such as `127.0.0.1:2112`. Give the worker another, such as `127.0.0.1:2113`, on the same computer. Without it, there are none |
 | `ERANOS_REDIS_URL` | Server | Passes live news to the other servers through this Redis, such as `redis://127.0.0.1:6379/0`. Without it, the news stays in the one server |
 | `ERANOS_REMINDERS` | Server | `true` when a worker sends reminders, so that the app offers them. It needs MySQL |
 | `ERANOS_WEB_DIR` | Server | Serves the built web app from this folder |
@@ -277,7 +290,7 @@ On GitHub, each push to `main`, and each pull request, runs [`ci.yml`](.github/w
 
 - **Go:** `gofmt`, `go vet`, and every test with the race detector, against MySQL 8.4, Redis 8.12 and RabbitMQ 4.2, so none are skipped. Then `govulncheck`, for known vulnerabilities in the code Eranos calls.
 - **Web app:** its tests, the type check, and the build.
-- **Docker image:** builds it, starts everything with Compose, and tries it out. An expense sent twice under one key is saved once, the balances are right, and they still are after the API restarts. The worker must be taking jobs from RabbitMQ.
+- **Docker image:** builds it, starts everything with Compose, and tries it out. An expense sent twice under one key is saved once, the balances are right, and they still are after the API restarts. The worker must be taking jobs from RabbitMQ. Prometheus must be collecting from the API, the worker and RabbitMQ, and the API's metrics must count the requests by route, with no ID in them.
 
 ## Where to look
 
@@ -290,9 +303,10 @@ On GitHub, each push to `main`, and each pull request, runs [`ci.yml`](.github/w
 - [`internal/remind`](internal/remind): who is due a reminder, what it says, queueing and sending it
 - [`internal/queue`](internal/queue/queue.go): jobs kept in RabbitMQ: publishing, retrying, and the failed queue
 - [`internal/push`](internal/push/push.go): Web Push: encrypting, signing (VAPID) and sending to push services
+- [`internal/metrics`](internal/metrics/metrics.go): serving the metrics, with Go's, the process's and MySQL's; each package's own are in its `metrics.go`
 - [`cmd/eranos`](cmd/eranos/main.go) and [`cmd/eranos-worker`](cmd/eranos-worker/main.go): the server and the worker, and their settings
 - [`web/src`](web/src): the app, in React and TypeScript: [`GroupPage.tsx`](web/src/GroupPage.tsx), [`AddExpense.tsx`](web/src/AddExpense.tsx), [`live.ts`](web/src/live.ts) and [`reminders.tsx`](web/src/reminders.tsx), with [`money.ts`](web/src/money.ts) keeping amounts exact
-- [`Dockerfile`](Dockerfile) and [`compose.yaml`](compose.yaml): the image, and everything together for Docker Compose
+- [`Dockerfile`](Dockerfile) and [`compose.yaml`](compose.yaml): the image, and everything together for Docker Compose, with what Prometheus collects in [`docker/prometheus.yml`](docker/prometheus.yml)
 - [`.github/workflows/ci.yml`](.github/workflows/ci.yml): the checks on each push to `main`, and each pull request
 
 ## Plan
@@ -302,5 +316,5 @@ On GitHub, each push to `main`, and each pull request, runs [`ci.yml`](.github/w
 3. A phone-first web app: open the link, see your balance, add an expense in a few taps, fix a mistake, and keep it on the home screen. **Done**, in React and TypeScript.
 4. Live updates over WebSockets, so an expense added on one phone shows on the others, with Redis pub/sub to pass the news between servers. **Done.**
 5. Reminders: a queue (RabbitMQ) and a worker that nudges anyone who has owed money for a week. **Done**, as phone notifications.
-6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test. **Under way**: GitHub Actions is done.
+6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test. **Under way**: GitHub Actions and the Prometheus metrics are done.
 7. Deploy.

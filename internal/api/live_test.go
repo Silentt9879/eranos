@@ -47,7 +47,7 @@ type liveServer struct {
 // are much shorter than a browser stays connected.
 func startLive(t *testing.T) *liveServer {
 	t.Helper()
-	hub := live.NewHub(nil)
+	hub := live.NewHub(nil, nil)
 	logs := &lockedBuffer{}
 	h, err := New(store.NewMemory(), hub, slog.New(slog.NewTextHandler(logs, nil)), Options{})
 	if err != nil {

@@ -89,6 +89,9 @@ func mysqlConfig(dsn string) (*mysql.Config, error) {
 // Close closes the connections to the database.
 func (s *MySQL) Close() error { return s.db.Close() }
 
+// Stats gives the numbers of the pool of connections, for metrics.
+func (s *MySQL) Stats() sql.DBStats { return s.db.Stats() }
+
 func (s *MySQL) CreateGroup(ctx context.Context, name string, members []string) (Group, error) {
 	if len(members) > MaxMembers {
 		return Group{}, ErrGroupFull

@@ -3,9 +3,10 @@
 # with:  docker compose up --build
 #
 # The API is at http://127.0.0.1:8080, MySQL at 127.0.0.1:3306, Redis at
-# 127.0.0.1:6379, and RabbitMQ at 127.0.0.1:5672, with its management page
-# at http://127.0.0.1:15672. They listen only on this computer. The data
-# is kept in the mysql-data and rabbitmq-data volumes until
+# 127.0.0.1:6379, RabbitMQ at 127.0.0.1:5672, with its management page at
+# http://127.0.0.1:15672, and Prometheus, which collects the metrics, at
+# http://127.0.0.1:9090. They listen only on this computer. The data is
+# kept in the mysql-data, rabbitmq-data and prometheus-data volumes until
 # "docker compose down -v".
 #
 # The passwords are for local use. To choose others, set
@@ -25,6 +26,8 @@ services:
       ERANOS_MYSQL_DSN: "eranos:${ERANOS_DB_PASSWORD:-eranos}@tcp(mysql:3306)/eranos"
       ERANOS_REDIS_URL: "redis://redis:6379/0"
       ERANOS_REMINDERS: "true"
+      # For Prometheus, on Compose's network only.
+      ERANOS_METRICS_ADDR: ":2112"
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -47,6 +50,8 @@ services:
       # To try reminders out, sooner than a week, or at any hour.
       ERANOS_REMIND_AFTER: ${ERANOS_REMIND_AFTER:-}
       ERANOS_REMIND_HOURS: ${ERANOS_REMIND_HOURS:-}
+      # For Prometheus, on Compose's network only.
+      ERANOS_METRICS_ADDR: ":2112"
     depends_on:
       mysql:
         condition: service_healthy
@@ -121,6 +126,31 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s
 
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # A count by route and status first shows with its first request,
+      # already at 1 or more. Without a 0 before it, rate() and increase()
+      # miss those first requests. The Go client says when each count was
+      # made, and this puts a 0 there.
+      - --enable-feature=created-timestamp-zero-ingestion
+    volumes:
+      - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+    # Let Prometheus finish writing its data out, as with MySQL.
+    stop_grace_period: 30s
+
 volumes:
   mysql-data:
   rabbitmq-data:
+  prometheus-data:

@@ -15,7 +15,7 @@ import (
 
 func newReminderClient(t *testing.T, reminders bool) (*client, store.Store) {
 	st := store.NewMemory()
-	h, err := New(st, live.NewHub(nil), slog.New(slog.NewTextHandler(io.Discard, nil)), Options{Reminders: reminders})
+	h, err := New(st, live.NewHub(nil, nil), slog.New(slog.NewTextHandler(io.Discard, nil)), Options{Reminders: reminders})
 	if err != nil {
 		t.Fatal(err)
 	}

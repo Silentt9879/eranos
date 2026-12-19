@@ -24,7 +24,7 @@ import (
 func TestPublishingIsStillAStore(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	storetest.Run(t, func(*testing.T) store.Store {
-		return live.Publishing(store.NewMemory(), live.NewHub(nil), log)
+		return live.Publishing(store.NewMemory(), live.NewHub(nil, nil), log)
 	})
 }
 
@@ -68,7 +68,7 @@ func (b *recordingBus) took() []string {
 func TestEachSavedChangeIsPassedOn(t *testing.T) {
 	ctx := t.Context()
 	bus := &recordingBus{}
-	hub := live.NewHub(bus)
+	hub := live.NewHub(bus, nil)
 	s := live.Publishing(store.NewMemory(), hub, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	g, err := s.CreateGroup(ctx, "House", []string{"Jay", "Ali"})
 	if err != nil {
@@ -147,7 +147,7 @@ func (l leaving) AddMember(ctx context.Context, groupID, name string) (store.Mem
 // time it's saved, which ends its request.
 func TestNewsOutlivesTheRequest(t *testing.T) {
 	bus := &recordingBus{}
-	hub := live.NewHub(bus)
+	hub := live.NewHub(bus, nil)
 	ctx, leave := context.WithCancel(t.Context())
 	defer leave()
 	memory := store.NewMemory()
@@ -181,7 +181,7 @@ func refused(err error) error {
 func TestAFailedPublishDoesntFailTheRequest(t *testing.T) {
 	var logs bytes.Buffer
 	bus := &recordingBus{fail: errors.New("dial tcp 127.0.0.1:6379: connection refused")}
-	hub := live.NewHub(bus)
+	hub := live.NewHub(bus, nil)
 	s := live.Publishing(store.NewMemory(), hub, slog.New(slog.NewTextHandler(&logs, nil)))
 	g, err := s.CreateGroup(t.Context(), "House", []string{"Jay"})
 	if err != nil {
@@ -222,7 +222,7 @@ func (b *slowBus) Publish(ctx context.Context, group string) error {
 func TestNewsGoesOutInTheBackground(t *testing.T) {
 	ctx := t.Context()
 	bus := &slowBus{started: make(chan string, 100), release: make(chan struct{})}
-	hub := live.NewHub(bus)
+	hub := live.NewHub(bus, nil)
 	memory := store.NewMemory()
 	s := live.Publishing(memory, hub, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	a, errA := memory.CreateGroup(ctx, "A", []string{"Jay"})

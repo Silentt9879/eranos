@@ -42,6 +42,8 @@ type Worker struct {
 	Sender Sender
 	Rules  Rules
 	Log    *slog.Logger
+	// Metrics count what push services say. Nil counts nothing.
+	Metrics *Metrics
 	// Now is the time. Nil means time.Now.
 	Now func() time.Time
 }
@@ -127,16 +129,20 @@ func (w *Worker) Handle(ctx context.Context, body []byte) (again []byte, err err
 		switch {
 		case err == nil:
 			sent++
+			w.Metrics.pushed(pushSent)
 		case errors.Is(err, push.ErrGone):
+			w.Metrics.pushed(pushGone)
 			if err := w.Store.ForgetEndpoint(ctx, subs[i].Endpoint); err != nil {
 				w.Log.Error("forgetting a browser that has gone", "who", who, "service", service, "err", err)
 			} else {
 				w.Log.Info("forgot a browser that has gone", "who", who, "service", service)
 			}
 		case push.Retry(err):
+			w.Metrics.pushed(pushRetry)
 			retry = append(retry, browser(subs[i].Endpoint))
 			w.Log.Warn("a push service couldn't take a reminder", "who", who, "service", service, "err", err)
 		default:
+			w.Metrics.pushed(pushRefused)
 			w.Log.Error("a push service refused a reminder", "who", who, "service", service, "err", err)
 		}
 	}

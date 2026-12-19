@@ -19,6 +19,10 @@
 // With ERANOS_REMINDERS=true, the web app offers reminders: a notification
 // on the phone of anyone who has owed money for a week. Set it only when
 // cmd/eranos-worker runs, which sends them, with the same MySQL database.
+//
+// With ERANOS_METRICS_ADDR set, such as "127.0.0.1:2112", it serves metrics
+// for Prometheus at that address, on /metrics: apart from the app, so that
+// they stay private when the app is online.
 package main
 
 import (
@@ -35,10 +39,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/Silentt9879/eranos/internal/api"
 	"github.com/Silentt9879/eranos/internal/live"
+	"github.com/Silentt9879/eranos/internal/metrics"
 	"github.com/Silentt9879/eranos/internal/store"
 )
 
@@ -74,8 +80,12 @@ func main() {
 		log.Error("reminders need MySQL: the worker that sends them reads the same database")
 		os.Exit(1)
 	}
+	reg := metrics.NewRegistry()
+	if db, ok := st.(*store.MySQL); ok {
+		metrics.MySQL(reg, db.Stats)
+	}
 	redis.SetLogger(redisLog{log})
-	hub, news, closeLive, err := openLive(ctx)
+	hub, news, closeLive, err := openLive(ctx, live.NewMetrics(reg))
 	if err != nil {
 		log.Error("starting live updates", "err", err)
 		os.Exit(1)
@@ -89,9 +99,14 @@ func main() {
 		}
 	}()
 
-	handler, err := api.New(st, hub, log, api.Options{App: app, Reminders: reminders})
+	handler, err := api.New(st, hub, log, api.Options{App: app, Reminders: reminders, Metrics: api.NewMetrics(reg)})
 	if err != nil {
 		log.Error("serving the web app", "err", err)
+		os.Exit(1)
+	}
+	metricsAt, stopMetrics, err := serveMetrics(reg, log)
+	if err != nil {
+		log.Error("serving metrics", "err", err)
 		os.Exit(1)
 	}
 
@@ -123,7 +138,7 @@ func main() {
 		}
 	}()
 
-	log.Info("listening", "url", "http://"+addr, "storage", storage, "web", webApp, "live", news, "reminders", reminders)
+	log.Info("listening", "url", "http://"+addr, "storage", storage, "web", webApp, "live", news, "reminders", reminders, "metrics", metricsAt)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Error("server stopped", "err", err)
 		os.Exit(1)
@@ -133,6 +148,7 @@ func main() {
 	<-finished
 	stopListening()
 	<-listened
+	stopMetrics()
 	if err := closeLive(); err != nil {
 		log.Error("closing the connection to Redis", "err", err)
 	}
@@ -142,14 +158,35 @@ func main() {
 	log.Info("stopped")
 }
 
+// serveMetrics serves reg's metrics at the address ERANOS_METRICS_ADDR names,
+// if it's set. It says, for the log, where they're served, and gives a func
+// to stop serving them.
+func serveMetrics(reg *prometheus.Registry, log *slog.Logger) (at string, stop func(), err error) {
+	addr := os.Getenv("ERANOS_METRICS_ADDR")
+	if addr == "" {
+		return "off", func() {}, nil
+	}
+	_, shutdown, err := metrics.Serve(addr, reg, log)
+	if err != nil {
+		return "", nil, fmt.Errorf("ERANOS_METRICS_ADDR: %w", err)
+	}
+	return "http://" + addr + "/metrics", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdown(ctx); err != nil {
+			log.Warn("cut off a request for metrics", "err", err)
+		}
+	}, nil
+}
+
 // openLive connects to the Redis that ERANOS_REDIS_URL names, to pass news
 // of changes between servers, or keeps news to this server when it isn't
 // set. It also says, for the log, how news travels: never the URL, which
-// may hold a password.
-func openLive(ctx context.Context) (hub *live.Hub, news string, closeLive func() error, err error) {
+// may hold a password. The hub counts what it does in m.
+func openLive(ctx context.Context, m *live.Metrics) (hub *live.Hub, news string, closeLive func() error, err error) {
 	url := os.Getenv("ERANOS_REDIS_URL")
 	if url == "" {
-		return live.NewHub(nil), "this server only", func() error { return nil }, nil
+		return live.NewHub(nil, m), "this server only", func() error { return nil }, nil
 	}
 	opt, err := redis.ParseURL(url)
 	if err != nil {
@@ -177,7 +214,7 @@ func openLive(ctx context.Context) (hub *live.Hub, news string, closeLive func()
 		client.Close()
 		return nil, "", nil, fmt.Errorf("subscribing in Redis: %w", err)
 	}
-	return live.NewHub(bus), "Redis", client.Close, nil
+	return live.NewHub(bus, m), "Redis", client.Close, nil
 }
 
 // redisLog writes go-redis's own messages to the server's log.

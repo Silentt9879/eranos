@@ -35,6 +35,8 @@ type Options struct {
 	Workers int
 	// JobWithin is how long a job can take. Default 20 seconds.
 	JobWithin time.Duration
+	// Metrics count the jobs handled. Nil counts nothing.
+	Metrics *Metrics
 
 	// dial connects to RabbitMQ: tests use it to cut connections.
 	dial func(network, addr string) (net.Conn, error)
@@ -248,6 +250,8 @@ func (b *Broker) consume(ctx context.Context, handle Handler, again bool) (conne
 	if again {
 		b.log.Info("taking jobs from RabbitMQ again")
 	}
+	b.opt.Metrics.setConsuming(true)
+	defer b.opt.Metrics.setConsuming(false)
 
 	var wg sync.WaitGroup
 	for range b.opt.Workers {
@@ -290,20 +294,26 @@ func (b *Broker) consume(ctx context.Context, handle Handler, again bool) (conne
 func (b *Broker) deliver(ctx context.Context, d amqp.Delivery, handle Handler) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.opt.JobWithin)
 	defer cancel()
+	start := time.Now()
 	again, err := run(ctx, handle, d.Body)
+	took := time.Since(start)
 	switch {
 	case err != nil:
+		b.opt.Metrics.handled(jobFailed, took)
 		b.log.Error("gave up on a job", "err", err)
 		err = d.Reject(false) // to the failed queue
 	case again != nil:
 		if perr := b.publish(ctx, b.retry, again, b.opt.RetryAfter); perr != nil {
 			// Not lost: it's handled again, now.
+			b.opt.Metrics.handled(jobRequeued, took)
 			b.log.Warn("couldn't put a job to try again on the queue", "err", perr)
 			err = d.Nack(false, true)
 		} else {
+			b.opt.Metrics.handled(jobRetry, took)
 			err = d.Ack(false)
 		}
 	default:
+		b.opt.Metrics.handled(jobDone, took)
 		err = d.Ack(false)
 	}
 	if err != nil {
