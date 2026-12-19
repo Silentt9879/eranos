@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { eachOf, fromAPI, parse, rm, toAPI } from "./money";
+import { eachOf, fromAPI, parse, rm, splitEqually, toAPI } from "./money";
 
 describe("parse", () => {
   // The same cases as the server's TestParse, so the app refuses exactly
@@ -61,5 +61,16 @@ describe("eachOf", () => {
     expect(eachOf(18240n, 3)).toBe("RM60.80 each");
     expect(eachOf(1000n, 3)).toBe("RM3.33 or RM3.34 each");
     expect(eachOf(1000n, 0)).toBe("");
+  });
+});
+
+describe("splitEqually", () => {
+  it("splits as the server does, on the server's own cases", () => {
+    // internal/ledger's TestSplitEqual.
+    expect(splitEqually(900n, 3)).toEqual([300n, 300n, 300n]);
+    expect(splitEqually(1000n, 3)).toEqual([334n, 333n, 333n]);
+    expect(splitEqually(1001n, 3)).toEqual([334n, 334n, 333n]);
+    expect(splitEqually(1250n, 1)).toEqual([1250n]);
+    expect(splitEqually(1n, 3)).toEqual([1n, 0n, 0n]);
   });
 });

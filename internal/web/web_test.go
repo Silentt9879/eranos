@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,8 @@ var app = fstest.MapFS{
 	"assets/index-C7aa.css":     {Data: []byte("body{}")},
 	"assets/fonts/x-1a2b.woff2": {Data: []byte("font")},
 	"icon.svg":                  {Data: []byte("<svg/>")},
+	"manifest.webmanifest": {Data: []byte(`{"name":"Eranos","start_url":"/","id":"/","display":"standalone",` +
+		`"icons":[{"src":"/icon-192.png","sizes":"192x192","type":"image/png"}]}`)},
 }
 
 func newMux(t *testing.T) *http.ServeMux {
@@ -112,6 +115,62 @@ func TestEverythingElseIsNotFound(t *testing.T) {
 		if got := rec.Header().Get("Cache-Control"); got != "" {
 			t.Errorf("%s: a 404 with Cache-Control %q", path, got)
 		}
+	}
+}
+
+// The app's manifest starts at the home page, and each group's page has one
+// that starts at that page, so the app added to a home screen from it opens
+// the group. Everything else in it is the app's.
+func TestEachGroupHasItsOwnManifest(t *testing.T) {
+	mux := newMux(t)
+	for path, start := range map[string]string{
+		"/manifest.webmanifest":                                      "/",
+		"/g/7KQ2M4ZB5XWJ3N8RFT6HPVDCYA/manifest.webmanifest":         "/g/7KQ2M4ZB5XWJ3N8RFT6HPVDCYA",
+		"/g/" + "a%20b%3F" + "/manifest.webmanifest":                 "/g/a%20b%3F",
+		"/g/" + "%3Cscript%3E" + "/manifest.webmanifest":             "/g/%3Cscript%3E",
+		"/g/" + "x%2F..%2F..%2Fevil" + "/manifest.webmanifest":       "/g/x%2F..%2F..%2Fevil",
+		"/g/" + "%22%2C%22scope%22%3A%22x" + "/manifest.webmanifest": "/g/%22%2C%22scope%22:%22x",
+	} {
+		rec := get(mux, path)
+		if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/manifest+json" {
+			t.Errorf("%s: %d, Content-Type %q", path, rec.Code, rec.Header().Get("Content-Type"))
+			continue
+		}
+		if rec.Header().Get("Content-Security-Policy") == "" || rec.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("%s: without the security headers: %v", path, rec.Header())
+		}
+		var m struct {
+			Name     string           `json:"name"`
+			StartURL string           `json:"start_url"`
+			ID       string           `json:"id"`
+			Display  string           `json:"display"`
+			Scope    *string          `json:"scope"`
+			Icons    []map[string]any `json:"icons"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Errorf("%s: %v in %s", path, err, rec.Body)
+			continue
+		}
+		if m.StartURL != start || m.ID != start || m.Name != "Eranos" || m.Display != "standalone" || len(m.Icons) != 1 || m.Scope != nil {
+			t.Errorf("%s: %+v, want it to start at %s", path, m, start)
+		}
+	}
+	// A group's manifest names its group: it's never kept for another.
+	rec := get(mux, "/g/7KQ2M4ZB5XWJ3N8RFT6HPVDCYA/manifest.webmanifest")
+	if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("a group's manifest: Cache-Control %q, want no-cache", got)
+	}
+
+	// Without a manifest, nothing is installable, and there's no group one.
+	mux = http.NewServeMux()
+	if err := Register(mux, fstest.MapFS{"index.html": {}}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := get(mux, "/g/7KQ2M4ZB5XWJ3N8RFT6HPVDCYA/manifest.webmanifest"); rec.Code != 404 {
+		t.Errorf("a group's manifest without the app's: %d, want 404", rec.Code)
+	}
+	if err := Register(http.NewServeMux(), fstest.MapFS{"index.html": {}, "manifest.webmanifest": {Data: []byte("{")}}); err == nil {
+		t.Error("a manifest that isn't JSON was accepted")
 	}
 }
 

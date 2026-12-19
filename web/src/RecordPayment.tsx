@@ -1,9 +1,16 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FormEvent } from "react";
-import { api, Draft, type Group, type Member, type NewPayment, type Transfer } from "./api";
-import { today } from "./dates";
-import { fromAPI, parse, toAPI } from "./money";
-import { Problem, Sheet } from "./ui";
+import { api, Draft, type Group, type Member, type NewPayment, type Payment, type Transfer } from "./api";
+import { day, today } from "./dates";
+import { fromAPI, parse, rm, toAPI } from "./money";
+import { ConfirmDelete, Problem, Sheet } from "./ui";
+
+/** title says who paid whom: "You paid Mei", "Ali paid you". */
+function title(group: Group, me: Member, from: string, to: string) {
+  const name = (id: string) => (id === me.id ? "you" : (group.members.find((m) => m.id === id)?.name ?? "someone"));
+  const payer = name(from);
+  return `${payer.charAt(0).toUpperCase()}${payer.slice(1)} paid ${name(to)}`;
+}
 
 /** RecordPayment records money one person paid another, starting from a
  * suggested payment. The amount can be changed, for paying part of it. */
@@ -33,11 +40,6 @@ export function RecordPayment({
     },
   });
 
-  const name = (id: string) =>
-    id === me.id ? "you" : (group.members.find((m) => m.id === id)?.name ?? "someone");
-  const from = name(transfer.from);
-  const title = `${from.charAt(0).toUpperCase()}${from.slice(1)} paid ${name(transfer.to)}`;
-
   function submit(e: FormEvent) {
     e.preventDefault();
     const v = parse(amount);
@@ -50,7 +52,7 @@ export function RecordPayment({
   }
 
   return (
-    <Sheet title={title} onClose={onClose}>
+    <Sheet title={title(group, me, transfer.from, transfer.to)} onClose={onClose}>
       <form className="form" onSubmit={submit} noValidate>
         <div className="field">
           <label htmlFor={amountId}>Amount</label>
@@ -76,6 +78,49 @@ export function RecordPayment({
           {save.isPending ? "Saving…" : "Record the payment"}
         </button>
       </form>
+    </Sheet>
+  );
+}
+
+/** PaymentDetails shows a payment already recorded. A payment is never
+ * changed: one recorded by mistake is deleted, and the right one recorded. */
+export function PaymentDetails({
+  group,
+  me,
+  payment,
+  onClose,
+}: {
+  group: Group;
+  me: Member;
+  payment: Payment;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const remove = useMutation({
+    mutationFn: (p: Payment) => api.deletePayment(group.id, p),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["group", group.id] });
+      onClose();
+    },
+  });
+  const amount = rm(fromAPI(payment.amount));
+
+  return (
+    <Sheet title={title(group, me, payment.from, payment.to)} onClose={onClose}>
+      <div className="form">
+        <div>
+          <p className="hero-amount">{amount}</p>
+          <p className="meta">{day(payment.paidOn)}</p>
+        </div>
+        <p className="hint">If it's wrong, delete it, then record the right one.</p>
+        <ConfirmDelete
+          label="Delete this payment"
+          question={`Delete this payment of ${amount} for everyone? It comes off everyone's balance.`}
+          pending={remove.isPending}
+          onDelete={() => remove.mutate(payment)}
+        />
+        <Problem error={remove.error} />
+      </div>
     </Sheet>
   );
 }

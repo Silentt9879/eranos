@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { AddExpense } from "./AddExpense";
+import { AddExpense, EditExpense } from "./AddExpense";
 import { ApiError, type Balances, type Expense, type Group, type Member, type Payment, type Transfer } from "./api";
 import { day } from "./dates";
 import { abs, fromAPI, rm } from "./money";
 import { AddPerson, ShareLink, WhoAreYou } from "./People";
-import { RecordPayment } from "./RecordPayment";
+import { PaymentDetails, RecordPayment } from "./RecordPayment";
 import { Link } from "./router";
 import { forget, remember, whoAmI } from "./storage";
 import { Problem, TopBar, useBalances, useExpenses, useGroup, usePayments } from "./ui";
@@ -23,6 +23,19 @@ export function GroupPage({ id }: { id: string }) {
       document.title = "Eranos";
     };
   }, [id, name]);
+
+  // Added to a home screen from here, the app opens this group. An iPhone
+  // keeps a home screen app's storage apart from Safari's, so the start
+  // page there wouldn't know the group.
+  useEffect(() => {
+    const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (!link) {
+      return;
+    }
+    const before = link.getAttribute("href") ?? "/manifest.webmanifest";
+    link.setAttribute("href", `/g/${encodeURIComponent(id)}/manifest.webmanifest`);
+    return () => link.setAttribute("href", before);
+  }, [id]);
 
   const missing = group.error instanceof ApiError && group.error.status === 404;
   useEffect(() => {
@@ -73,7 +86,12 @@ export function GroupPage({ id }: { id: string }) {
   return <Tab group={g} me={iAm} onSwitch={() => choose(null)} />;
 }
 
-type Sheet = { kind: "expense" } | { kind: "payment"; transfer: Transfer } | { kind: "share" };
+type Sheet =
+  | { kind: "expense" }
+  | { kind: "change"; expense: Expense }
+  | { kind: "payment"; transfer: Transfer }
+  | { kind: "paid"; payment: Payment }
+  | { kind: "share" };
 
 function Tab({ group, me, onSwitch }: { group: Group; me: Member; onSwitch: () => void }) {
   const balances = useBalances(group.id);
@@ -123,7 +141,16 @@ function Tab({ group, me, onSwitch }: { group: Group; me: Member; onSwitch: () =
         </section>
       )}
 
-      <Activity expenses={expenses.data} payments={payments.data} me={me} who={who} Who={Who} />
+      <Activity
+        expenses={expenses.data}
+        payments={payments.data}
+        me={me}
+        who={who}
+        Who={Who}
+        onOpen={(item) =>
+          setSheet(item.kind === "expense" ? { kind: "change", expense: item.expense } : { kind: "paid", payment: item.payment })
+        }
+      />
       {(expenses.error || payments.error) && <Problem error={expenses.error ?? payments.error} />}
 
       <section aria-labelledby="people">
@@ -141,6 +168,8 @@ function Tab({ group, me, onSwitch }: { group: Group; me: Member; onSwitch: () =
       </div>
 
       {sheet?.kind === "expense" && <AddExpense group={group} me={me} onClose={close} />}
+      {sheet?.kind === "change" && <EditExpense group={group} me={me} expense={sheet.expense} onClose={close} />}
+      {sheet?.kind === "paid" && <PaymentDetails group={group} me={me} payment={sheet.payment} onClose={close} />}
       {sheet?.kind === "payment" && <RecordPayment group={group} me={me} transfer={sheet.transfer} onClose={close} />}
       {sheet?.kind === "share" && <ShareLink group={group} onClose={close} />}
     </main>
@@ -231,14 +260,16 @@ function Standing({
 
 type Item = { kind: "expense"; date: string; at: string; expense: Expense } | { kind: "payment"; date: string; at: string; payment: Payment };
 
-/** Activity is every expense and payment, newest first. */
+/** Activity is every expense and payment, newest first. Each opens, to fix
+ * a mistake in it. */
 function Activity({
   expenses,
   payments,
   me,
   who,
   Who,
-}: Names & { expenses?: Expense[]; payments?: Payment[]; me: Member }) {
+  onOpen,
+}: Names & { expenses?: Expense[]; payments?: Payment[]; me: Member; onOpen: (item: Item) => void }) {
   if (!expenses || !payments) {
     return null;
   }
@@ -256,16 +287,18 @@ function Activity({
         <ul className="card list">
           {items.map((item) =>
             item.kind === "expense" ? (
-              <ExpenseRow key={item.expense.id} expense={item.expense} me={me} Who={Who} />
+              <ExpenseRow key={item.expense.id} expense={item.expense} me={me} Who={Who} onOpen={() => onOpen(item)} />
             ) : (
-              <li key={item.payment.id} className="row">
-                <div>
-                  <p className="what">
-                    {Who(item.payment.from)} paid {who(item.payment.to)}
-                  </p>
-                  <p className="meta">{day(item.payment.paidOn)}</p>
-                </div>
-                <span className="amount">{rm(fromAPI(item.payment.amount))}</span>
+              <li key={item.payment.id}>
+                <button className="row row-button" onClick={() => onOpen(item)}>
+                  <span className="row-text">
+                    <span className="what">
+                      {Who(item.payment.from)} paid {who(item.payment.to)}
+                    </span>
+                    <span className="meta">{day(item.payment.paidOn)}</span>
+                  </span>
+                  <span className="amount">{rm(fromAPI(item.payment.amount))}</span>
+                </button>
               </li>
             ),
           )}
@@ -275,7 +308,17 @@ function Activity({
   );
 }
 
-function ExpenseRow({ expense: e, me, Who }: { expense: Expense; me: Member; Who: (id: string) => string }) {
+function ExpenseRow({
+  expense: e,
+  me,
+  Who,
+  onOpen,
+}: {
+  expense: Expense;
+  me: Member;
+  Who: (id: string) => string;
+  onOpen: () => void;
+}) {
   const amount = fromAPI(e.amount);
   const share = e.shares.filter((s) => s.member === me.id).reduce((sum, s) => sum + fromAPI(s.amount), 0n);
   let mine: { text: string; tone: string };
@@ -286,14 +329,17 @@ function ExpenseRow({ expense: e, me, Who }: { expense: Expense; me: Member; Who
     mine = share > 0n ? { text: `your share ${rm(share)}`, tone: "owe" } : { text: "not in it", tone: "meta" };
   }
   return (
-    <li className="row">
-      <div>
-        <p className="what">{e.description}</p>
-        <p className="meta">
-          {day(e.spentOn)} · {Who(e.paidBy)} paid {rm(amount)}
-        </p>
-      </div>
-      <span className={`amount small-text ${mine.tone}`}>{mine.text}</span>
+    <li>
+      <button className="row row-button" onClick={onOpen}>
+        <span className="row-text">
+          <span className="what">{e.description}</span>
+          <span className="meta">
+            {day(e.spentOn)} · {Who(e.paidBy)} paid {rm(amount)}
+            {e.version > 1 && " · changed"}
+          </span>
+        </span>
+        <span className={`amount small-text ${mine.tone}`}>{mine.text}</span>
+      </button>
     </li>
   );
 }

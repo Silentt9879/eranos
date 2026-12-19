@@ -65,3 +65,12 @@ export function eachOf(total: Sen, count: number): string {
   const each = total / n;
   return total % n === 0n ? `${rm(each)} each` : `${rm(each)} or ${rm(each + 1n)} each`;
 }
+
+/** splitEqually splits total between count people as the server does: the
+ * sen left over go one each to the first people listed. */
+export function splitEqually(total: Sen, count: number): Sen[] {
+  const n = BigInt(count);
+  const each = total / n;
+  const left = total % n;
+  return Array.from({ length: count }, (_, i) => (BigInt(i) < left ? each + 1n : each));
+}

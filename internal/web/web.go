@@ -9,10 +9,13 @@ package web
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
+	"net/url"
 	"path"
 )
 
@@ -42,7 +45,47 @@ func Register(mux *http.ServeMux, app fs.FS) error {
 		}
 		serve(w, r, app, r.PathValue("file"), "public, max-age=3600")
 	})
+	return groupManifests(mux, app)
+}
+
+// groupManifests gives each group's page a web app manifest of its own,
+// which starts at that page, so that the app added to a home screen from it
+// opens the group. The app's own manifest starts at the home page, which
+// lists the groups this browser has opened: but an iPhone keeps a home
+// screen app's storage apart from Safari's, so there it would list none.
+func groupManifests(mux *http.ServeMux, app fs.FS) error {
+	b, err := fs.ReadFile(app, "manifest.webmanifest")
+	if err != nil {
+		return nil // an app without a manifest can't be installed
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(b, &manifest); err != nil {
+		return fmt.Errorf("the web app's manifest.webmanifest isn't valid: %w", err)
+	}
+	mux.HandleFunc("GET /g/{group}/manifest.webmanifest", func(w http.ResponseWriter, r *http.Request) {
+		start := "/g/" + url.PathEscape(r.PathValue("group"))
+		mine := maps.Clone(manifest)
+		// The id tells installed apps apart: one for each group.
+		mine["start_url"], mine["id"] = start, start
+		b, err := json.Marshal(mine)
+		if err != nil {
+			http.Error(w, "the manifest couldn't be made", http.StatusInternalServerError)
+			return
+		}
+		h := w.Header()
+		secure(h)
+		h.Set("Content-Type", types[".webmanifest"])
+		h.Set("Cache-Control", "no-cache")
+		w.Write(b)
+	})
 	return nil
+}
+
+// secure sets the headers every response from the app goes out with.
+func secure(h http.Header) {
+	h.Set("Content-Security-Policy", policy)
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Content-Type-Options", "nosniff")
 }
 
 const policy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
@@ -68,9 +111,7 @@ var types = map[string]string{
 // It never lists a folder, and a 404 is never cached.
 func serve(w http.ResponseWriter, r *http.Request, app fs.FS, name, cache string) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", policy)
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("X-Content-Type-Options", "nosniff")
+	secure(h)
 
 	if !fs.ValidPath(name) {
 		http.NotFound(w, r)

@@ -22,8 +22,9 @@ import (
 //
 // The database, not a lock in Go, keeps things right when requests arrive
 // at once, so several servers can share one database. Unique indexes keep
-// names and idempotency keys unique, and locking a group's row while
-// someone joins keeps it to MaxMembers people.
+// names and idempotency keys unique, locking a group's row while someone
+// joins keeps it to MaxMembers people, and locking an expense's row while
+// it is changed makes changes to it one after another.
 type MySQL struct {
 	db  *sql.DB
 	now func() time.Time
@@ -183,7 +184,7 @@ func (s *MySQL) AddExpense(ctx context.Context, groupID string, e Expense, idem 
 		}
 
 		saved = e
-		saved.ID, saved.CreatedAt = newID(), s.timestamp()
+		saved.ID, saved.CreatedAt, saved.Version = newID(), s.timestamp(), 1
 		saved.Shares = slices.Clone(e.Shares)
 		key, fingerprint := idemColumns(idem)
 		_, err = tx.ExecContext(ctx,
@@ -196,14 +197,7 @@ func (s *MySQL) AddExpense(ctx context.Context, groupID string, e Expense, idem 
 		if err != nil {
 			return err
 		}
-		for i, sh := range saved.Shares {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO expense_shares (expense_id, ordinal, member_id, amount) VALUES (?, ?, ?, ?)`,
-				saved.ID, i, sh.Member, sh.Amount); err != nil {
-				return err
-			}
-		}
-		return nil
+		return insertShares(ctx, tx, saved.ID, saved.Shares)
 	})
 	if errors.Is(err, errRaced) {
 		saved, replayed, err = priorExpense(ctx, s.db, groupID, idem)
@@ -224,13 +218,60 @@ func (s *MySQL) Expenses(ctx context.Context, groupID string) ([]Expense, error)
 			return err
 		}
 		var err error
-		expenses, _, err = expensesWhere(ctx, tx, "e.group_id = ?", groupID)
+		expenses, _, err = expensesWhere(ctx, tx, "e.group_id = ? AND e.deleted_at IS NULL", groupID)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return expenses, nil
+}
+
+func (s *MySQL) UpdateExpense(ctx context.Context, groupID, id string, version int64, e Expense) (Expense, error) {
+	var saved Expense
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		if err := lockExpense(ctx, tx, groupID, id, version); err != nil {
+			return err
+		}
+		named := []string{e.PaidBy}
+		for _, sh := range e.Shares {
+			named = append(named, sh.Member)
+		}
+		if err := checkMembers(ctx, tx, groupID, named); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE expenses SET description = ?, amount = ?, paid_by = ?, spent_on = ?, version = version + 1 WHERE id = ?`,
+			e.Description, e.Amount, e.PaidBy, e.SpentOn, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM expense_shares WHERE expense_id = ?`, id); err != nil {
+			return err
+		}
+		if err := insertShares(ctx, tx, id, e.Shares); err != nil {
+			return err
+		}
+		found, _, err := expensesWhere(ctx, tx, "e.id = ?", id)
+		if err != nil {
+			return err
+		}
+		saved = found[0]
+		return nil
+	})
+	if err != nil {
+		return Expense{}, err
+	}
+	return saved, nil
+}
+
+func (s *MySQL) DeleteExpense(ctx context.Context, groupID, id string, version int64) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if err := lockExpense(ctx, tx, groupID, id, version); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE expenses SET deleted_at = ? WHERE id = ?`, s.timestamp(), id)
+		return err
+	})
 }
 
 func (s *MySQL) AddPayment(ctx context.Context, groupID string, p Payment, idem Idempotency) (Payment, bool, error) {
@@ -279,13 +320,37 @@ func (s *MySQL) Payments(ctx context.Context, groupID string) ([]Payment, error)
 			return err
 		}
 		var err error
-		payments, _, err = paymentsWhere(ctx, tx, "p.group_id = ?", groupID)
+		payments, _, err = paymentsWhere(ctx, tx, "p.group_id = ? AND p.deleted_at IS NULL", groupID)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return payments, nil
+}
+
+func (s *MySQL) DeletePayment(ctx context.Context, groupID, id string) error {
+	if !maybeID(groupID) || !maybeID(id) {
+		return ErrNotFound
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		// Of two deletes at once, the second waits for the first's lock on
+		// the row, then finds it deleted, and changes nothing.
+		res, err := tx.ExecContext(ctx,
+			`UPDATE payments SET deleted_at = ? WHERE id = ? AND group_id = ? AND deleted_at IS NULL`,
+			s.timestamp(), id, groupID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 // timestamp is the time now, cut to the microsecond that DATETIME(6)
@@ -368,6 +433,40 @@ func insertMember(ctx context.Context, tx *sql.Tx, groupID string, m Member) err
 		return ErrNameTaken
 	}
 	return err
+}
+
+// lockExpense locks an expense's row until tx ends, so that changes to it
+// are made one after another. It returns ErrNotFound unless the group has
+// such an expense, not deleted, and ErrConflict unless it is at version.
+func lockExpense(ctx context.Context, tx *sql.Tx, groupID, id string, version int64) error {
+	if !maybeID(groupID) || !maybeID(id) {
+		return ErrNotFound
+	}
+	var current int64
+	err := tx.QueryRowContext(ctx,
+		`SELECT version FROM expenses WHERE id = ? AND group_id = ? AND deleted_at IS NULL FOR UPDATE`,
+		id, groupID).Scan(&current)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrNotFound
+	case err != nil:
+		return err
+	case current != version:
+		return ErrConflict
+	}
+	return nil
+}
+
+// insertShares saves who shares an expense, in the order given.
+func insertShares(ctx context.Context, tx *sql.Tx, expenseID string, shares []ledger.Share) error {
+	for i, sh := range shares {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO expense_shares (expense_id, ordinal, member_id, amount) VALUES (?, ?, ?, ?)`,
+			expenseID, i, sh.Member, sh.Amount); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // groupMembers gives the people in a group, in the order they joined.
@@ -485,7 +584,7 @@ func expensesWhere(ctx context.Context, q querier, cond string, args ...any) ([]
 // expenseRows is expensesWhere without the shares.
 func expenseRows(ctx context.Context, q querier, cond string, args []any) ([]Expense, []string, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT e.id, e.description, e.amount, e.paid_by, e.spent_on, e.created_at, COALESCE(e.idem_fingerprint, '')
+		SELECT e.id, e.description, e.amount, e.paid_by, e.spent_on, e.created_at, e.version, COALESCE(e.idem_fingerprint, '')
 		FROM expenses e
 		WHERE `+cond+`
 		ORDER BY e.seq`, args...)
@@ -499,7 +598,7 @@ func expenseRows(ctx context.Context, q querier, cond string, args []any) ([]Exp
 		var e Expense
 		var spentOn time.Time
 		var fingerprint string
-		if err := rows.Scan(&e.ID, &e.Description, &e.Amount, &e.PaidBy, &spentOn, &e.CreatedAt, &fingerprint); err != nil {
+		if err := rows.Scan(&e.ID, &e.Description, &e.Amount, &e.PaidBy, &spentOn, &e.CreatedAt, &e.Version, &fingerprint); err != nil {
 			return nil, nil, err
 		}
 		e.SpentOn = spentOn.Format(time.DateOnly)

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError, Draft, OfflineError, say, timing } from "./api";
+import { api, ApiError, Draft, OfflineError, say, stale, timing, type Expense } from "./api";
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -61,6 +61,38 @@ describe("saving", () => {
     fetchMock.mockResolvedValue(json(200, []));
     await api.expenses("a/b?c");
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/groups/a%2Fb%3Fc/expenses");
+  });
+});
+
+describe("changing and deleting", () => {
+  const saved: Expense = { id: "E/1", ...expense, shares: [], createdAt: "2026-12-19T10:00:00Z", version: 3 };
+
+  it("sends a change with the version it was read at, and resends it safely", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(json(200, saved));
+
+    await api.changeExpense("G1", saved, expense);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [path, init] of fetchMock.mock.calls) {
+      expect(path).toBe("/api/groups/G1/expenses/E%2F1");
+      expect(init.method).toBe("PUT");
+      expect(init.headers["If-Match"]).toBe('"3"');
+      expect(init.body).toBe(JSON.stringify(expense));
+    }
+  });
+
+  it("takes a 204 as done, and a delete of something already gone too", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(api.deleteExpense("G1", saved)).resolves.toBeUndefined();
+    fetchMock.mockResolvedValueOnce(json(404, { error: "not found" }));
+    await expect(api.deleteExpense("G1", saved)).resolves.toBeUndefined();
+  });
+
+  it("doesn't take a conflict as done", async () => {
+    fetchMock.mockResolvedValue(json(412, { error: "the expense has changed since you read it" }));
+    const err = await api.deleteExpense("G1", saved).catch((e: unknown) => e);
+    expect(stale(err)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 

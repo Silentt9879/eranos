@@ -13,6 +13,7 @@
   --accent-soft: #e2eaf5;
   --on-accent-soft: #1d4f91;
   --owe: #a23b24;
+  --on-owe: #ffffff;
   --owed: #1f6b45;
   --shadow: 0 1px 2px rgb(31 27 22 / 6%), 0 6px 20px rgb(31 27 22 / 6%);
   --radius: 16px;
@@ -36,6 +37,7 @@
     --accent-soft: #24324a;
     --on-accent-soft: #cfe0fa;
     --owe: #f39377;
+    --on-owe: #14120f;
     --owed: #74d29b;
     --shadow: none;
   }
@@ -81,10 +83,13 @@ a {
 
 /* Layout */
 
+/* The safe areas keep clear of a notch or a status bar, when the app runs
+   from a home screen. */
 .page {
   max-width: 34rem;
   margin: 0 auto;
-  padding: 1rem 1rem calc(7rem + env(safe-area-inset-bottom));
+  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    calc(7rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
   display: grid;
   gap: 1.5rem;
 }
@@ -182,6 +187,40 @@ h2 {
   gap: 1rem;
   padding: 0.875rem 1rem;
   min-height: 3.25rem;
+}
+
+/* A row that opens what it shows. */
+.row-button {
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+}
+
+.list > li:first-child > .row-button {
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.list > li:last-child > .row-button {
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+.list > li:only-child > .row-button {
+  border-radius: var(--radius);
+}
+
+@media (hover: hover) {
+  .row-button:hover {
+    background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+  }
+}
+
+.row-text {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
 }
 
 .link-row {
@@ -296,6 +335,30 @@ button:disabled {
   .text-button {
     color: var(--on-accent-soft);
   }
+}
+
+.danger {
+  min-height: 2.75rem;
+  padding: 0.625rem 1.125rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--owe);
+  color: var(--on-owe);
+  font-weight: 650;
+}
+
+.text-button.danger-text {
+  color: var(--owe);
+  justify-self: center;
+  min-height: 2.75rem;
+}
+
+.confirm {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.875rem;
+  border: 1px solid var(--owe);
+  border-radius: 12px;
 }
 
 .close {
@@ -533,6 +596,14 @@ input[type="radio"] {
   overflow-wrap: anywhere;
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
   font-size: 0.875rem;
+}
+
+.notice {
+  padding: 0.75rem 0.875rem;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+  font-weight: 600;
 }
 
 .problem {

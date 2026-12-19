@@ -12,6 +12,8 @@ export type Expense = {
   spentOn: string;
   shares: Share[];
   createdAt: string;
+  /** 1 when added, and one more with each change. */
+  version: number;
 };
 export type Payment = { id: string; from: string; to: string; amount: string; paidOn: string; createdAt: string };
 export type Balance = { member: string; amount: string };
@@ -51,7 +53,17 @@ export const timing = { retryDelays: [400, 1500] };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function call<T>(method: string, path: string, body?: unknown, key?: string): Promise<T> {
+type Options = {
+  body?: unknown;
+  /** The Idempotency-Key of a request that adds something. */
+  key?: string;
+  /** The version of the expense a change or a delete is made to. */
+  version?: number;
+  /** Whether the request is safe to send again when no answer came. */
+  repeatable?: boolean;
+};
+
+async function call<T>(method: string, path: string, { body, key, version, repeatable }: Options = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -59,11 +71,15 @@ async function call<T>(method: string, path: string, body?: unknown, key?: strin
   if (key) {
     headers["Idempotency-Key"] = key;
   }
+  if (version !== undefined) {
+    headers["If-Match"] = `"${version}"`;
+  }
   // The same bytes each time: the server fingerprints the body with the key.
   const init: RequestInit = { method, headers, body: body === undefined ? undefined : JSON.stringify(body) };
-  // Only a request with a key is resent by hand: the server saves it once
-  // however often it arrives. Reads are retried by React Query instead.
-  const delays = key ? timing.retryDelays : [];
+  // Only what the server makes safe to repeat is resent by hand: an add
+  // with a key, which is saved once however often it arrives, and changes
+  // and deletes. Reads are retried by React Query instead.
+  const delays = key || repeatable ? timing.retryDelays : [];
 
   for (let attempt = 0; ; attempt++) {
     const delay = delays[attempt];
@@ -85,6 +101,9 @@ async function call<T>(method: string, path: string, body?: unknown, key?: strin
     if (!res.ok) {
       throw new ApiError(res.status, await messageOf(res));
     }
+    if (res.status === 204) {
+      return undefined as T;
+    }
     return (await res.json()) as T;
   }
 }
@@ -101,20 +120,42 @@ async function messageOf(res: Response): Promise<string> {
   return `the server answered ${res.status}`;
 }
 
+/** gone makes a delete of something already gone a success: sent again
+ * after an answer that never came, the first one deleted it. */
+function gone(err: unknown) {
+  if (!(err instanceof ApiError && err.status === 404)) {
+    throw err;
+  }
+}
+
 const groupPath = (id: string) => `/api/groups/${encodeURIComponent(id)}`;
+const expensePath = (id: string, e: Expense) => `${groupPath(id)}/expenses/${encodeURIComponent(e.id)}`;
 
 export const api = {
-  createGroup: (name: string, members: string[]) => call<Group>("POST", "/api/groups", { name, members }),
+  createGroup: (name: string, members: string[]) =>
+    call<Group>("POST", "/api/groups", { body: { name, members } }),
   group: (id: string) => call<Group>("GET", groupPath(id)),
-  addMember: (id: string, name: string) => call<Member>("POST", `${groupPath(id)}/members`, { name }),
+  addMember: (id: string, name: string) => call<Member>("POST", `${groupPath(id)}/members`, { body: { name } }),
   expenses: (id: string) => call<Expense[]>("GET", `${groupPath(id)}/expenses`),
   addExpense: (id: string, expense: NewExpense, key: string) =>
-    call<Expense>("POST", `${groupPath(id)}/expenses`, expense, key),
+    call<Expense>("POST", `${groupPath(id)}/expenses`, { body: expense, key }),
+  /** changeExpense changes e as it was read. If someone changed it since,
+   * it fails with a 412, rather than undo their change unseen. */
+  changeExpense: (id: string, e: Expense, change: NewExpense) =>
+    call<Expense>("PUT", expensePath(id, e), { body: change, version: e.version, repeatable: true }),
+  deleteExpense: (id: string, e: Expense) =>
+    call<void>("DELETE", expensePath(id, e), { version: e.version, repeatable: true }).catch(gone),
   payments: (id: string) => call<Payment[]>("GET", `${groupPath(id)}/payments`),
   addPayment: (id: string, payment: NewPayment, key: string) =>
-    call<Payment>("POST", `${groupPath(id)}/payments`, payment, key),
+    call<Payment>("POST", `${groupPath(id)}/payments`, { body: payment, key }),
+  deletePayment: (id: string, p: Payment) =>
+    call<void>("DELETE", `${groupPath(id)}/payments/${encodeURIComponent(p.id)}`, { repeatable: true }).catch(gone),
   balances: (id: string) => call<Balances>("GET", `${groupPath(id)}/balances`),
 };
+
+/** stale reports whether a change or a delete was refused because someone
+ * changed the expense first. */
+export const stale = (err: unknown) => err instanceof ApiError && err.status === 412;
 
 /** newKey makes a random Idempotency-Key. crypto.getRandomValues works on
  * any page, where crypto.randomUUID needs HTTPS or localhost. */

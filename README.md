@@ -17,6 +17,8 @@ Eranos keeps one shared tab per house or trip. Anyone in it adds what they paid,
 - **Three ways to split.** Equally (the default), by shares (rent by room size, say 2:1:1), or by exact amounts.
 - **Balances and settling up.** Everyone's balance, and suggested payments that bring them all to zero.
 - **Payments.** Record "Ali paid Mei RM585.80" and the balances follow.
+- **Fixing a mistake.** Tap an expense to change or delete it, or a payment to delete it. If someone else changed that expense while you had it open, your change is refused rather than saved over theirs, and the app shows you theirs.
+- **On the home screen.** The app can be added to a phone's home screen. Added from a group's page, it opens that group.
 - **Safe retries.** Send an `Idempotency-Key` header and the same request is saved once, however many times it arrives.
 - **Kept in MySQL, or in memory.** Give it a MySQL database and the tab is kept there. Without one, everything is kept in memory and is gone when the server stops.
 - **No accounts.** The first time a link is opened on a phone, the app asks who you are, and the phone remembers.
@@ -106,6 +108,12 @@ Invoke-RestMethod -Method Post "$api/groups/$($g.id)/expenses" -ContentType "app
 
 # Who owes whom, and how to settle it.
 Invoke-RestMethod "$api/groups/$($g.id)/balances" | ConvertTo-Json -Depth 5
+
+# The electricity was RM190: change it, naming the version you read.
+$e = (Invoke-RestMethod "$api/groups/$($g.id)/expenses")[0]
+Invoke-RestMethod -Method Put "$api/groups/$($g.id)/expenses/$($e.id)" -ContentType "application/json" `
+  -Headers @{ "If-Match" = "`"$($e.version)`"" } `
+  -Body (@{ description = $e.description; amount = "190"; paidBy = $e.paidBy; spentOn = $e.spentOn } | ConvertTo-Json)
 ```
 
 ## API
@@ -119,8 +127,11 @@ All requests and answers are JSON. Amounts are strings with up to two decimals (
 | `POST /api/groups/{group}/members` | Adds someone: `{"name"}` |
 | `POST /api/groups/{group}/expenses` | Adds an expense: `{"description", "amount", "paidBy", "spentOn", "split"}` |
 | `GET /api/groups/{group}/expenses` | Every expense, oldest first |
+| `PUT /api/groups/{group}/expenses/{expense}` | Changes an expense: the same body as adding one, with `If-Match` |
+| `DELETE /api/groups/{group}/expenses/{expense}` | Deletes an expense, with `If-Match` |
 | `POST /api/groups/{group}/payments` | Records a payment: `{"from", "to", "amount", "paidOn"}` |
 | `GET /api/groups/{group}/payments` | Every payment, oldest first |
+| `DELETE /api/groups/{group}/payments/{payment}` | Deletes a payment |
 | `GET /api/groups/{group}/balances` | Everyone's balance, and the payments that would settle up |
 | `GET /healthz` | `ok` while the server is up |
 
@@ -130,9 +141,11 @@ An expense's `split` is optional; without one it's shared equally by everyone. O
 - `{"type": "shares", "shares": [{"member", "units"}]}`: in proportion to units, from 1 to 1000 each;
 - `{"type": "exact", "amounts": [{"member", "amount"}]}`: given amounts, which must add up to the total.
 
-With the web app, the server also serves its pages: `/`, and `/g/{group}`, the address a group's link points to.
+An expense has a `version`: 1 when it's added, and one more with each change. To change or delete it, send the version you read in an `If-Match` header, as its ETag: `If-Match: "1"`. If someone has changed it since, the answer is 412 and nothing is saved. A change answers with the expense and its new `ETag`, and sent again after it went through, it gets the same answer rather than a 412. A delete answers 204, with no body. Deleted expenses and payments drop out of the lists and the balances. A payment is never changed, so deleting one needs no version: if it was wrong, delete it and record the right one.
 
-Errors come back as `{"error": "..."}` in plain words. The status is 400 for a mistake in the request, 404 for an unknown group, 409 for a name already in the group, and 422 for an `Idempotency-Key` reused with a different request. A retried request that was already saved gets `200` and the original record, instead of `201`.
+With the web app, the server also serves its pages: `/`, and `/g/{group}`, the address a group's link points to. Each group's page has a web app manifest of its own, at `/g/{group}/manifest.webmanifest`.
+
+Errors come back as `{"error": "..."}` in plain words. The status is 400 for a mistake in the request, 404 for an unknown group, expense or payment, 409 for a name already in the group, 412 for a change to an expense that someone has changed since, 422 for an `Idempotency-Key` reused with a different request, and 428 for a change without `If-Match`. A retried request that was already saved gets `200` and the original record, instead of `201`.
 
 ## Decisions
 
@@ -140,13 +153,16 @@ Errors come back as `{"error": "..."}` in plain words. The status is 400 for a m
 - **Every split adds up to the total, to the sen.** Each part is rounded down, and the sen left over go to the parts rounded down the most, with ties going to whoever is listed first. RM10 between three is 3.34, 3.33 and 3.33, every time.
 - **Settling up: exact matches first, then largest to largest.** Anyone who owes exactly what someone is owed pays them directly. Then whoever owes the most pays whoever is owed the most, until everyone is at zero. Each payment clears at least one person, so it takes at most one payment fewer than the number of people. Finding the true minimum is NP-hard, and this is close enough for a household.
 - **Idempotency keys, as in payment APIs.** The client sends a fresh key with each new expense or payment. If the same key arrives again with the same request, the first answer is returned and nothing new is saved. If it arrives with a different request, that's refused with 422, following the IETF's Idempotency-Key draft.
+- **A change names the version it was made to.** Two housemates fixing the same expense at once shouldn't undo each other's fixes unseen. So each change or delete names, in `If-Match`, the version it was made to, and the second of two is refused with 412. The app then shows that person the expense as it is now. In MySQL, a change locks the expense's row, so of twenty changes sent at once exactly one wins. Resending a change is safe: if it already went through, the expense already says what the change asks, and the answer is 200.
+- **Deleting keeps the row.** A deleted expense or payment is marked, not removed. It drops out of every list and balance, but its Idempotency-Key stays used. So a phone that resends the request that added it, late, gets back what was saved, and doesn't add it again.
+- **A group's page installs as that group.** Each group's page names a web app manifest that starts at that page. An iPhone keeps a home screen app's storage apart from Safari's, so an app that always opened on the home page wouldn't know any groups there. On Android the storage is shared, so either works.
 - **The link is the key.** It's simple enough for a group of housemates, but the group ID is a secret. So logs record the route pattern (`/api/groups/{group}`), never the path.
 - **The database settles races, not the server.** In MySQL, unique indexes keep names and Idempotency-Keys unique, and adding someone locks the group's row so that the 50-person cap holds. If two copies of a request race, the index saves one, and the other reads back what was saved. Nothing depends on a lock inside one server, so several servers can share the database.
 - **Stopping lets requests finish.** On Ctrl+C, or when Docker stops it, the server takes no new requests and gives those in progress up to 5 seconds. If it has to cut any off, it logs a warning. Each write is one MySQL transaction, so it's saved whole or not at all, and resending it with its Idempotency-Key is safe. Compose waits 10 seconds before killing it, since Docker Desktop would otherwise kill it after 3.
 - **The app and the API share one server.** So there's one address and no CORS. Every page is sent with a Content-Security-Policy that lets it load and talk to nothing but that server, and with `Referrer-Policy: no-referrer`, so the browser never passes a group's secret link on to another site.
 - **Money stays exact in the browser too.** The app keeps amounts as sen in a `bigint`, reads them by the server's rules, and is tested against the server's own cases.
 - **Saving is safe to repeat.** Each form keeps one Idempotency-Key while its request stays the same, so a double tap, or a resend after an answer that never came, saves once. Change the request and it gets a new key, since the server refuses a key reused for another one.
-- **One set of tests for every store.** Any store must pass the same tests (`internal/store/storetest`), from names that differ only in case to fifty retries of one request arriving at once. So a store that keeps the data in a database can't quietly behave differently from the one in memory.
+- **One set of tests for every store.** Any store must pass the same tests (`internal/store/storetest`), from names that differ only in case to fifty retries of one request arriving at once, and twenty changes to one expense. So a store that keeps the data in a database can't quietly behave differently from the one in memory.
 - **Plain Go, no framework.** The standard library's router handles methods and path parameters. The domain (`internal/ledger`, `internal/money`) knows nothing about HTTP or storage, so it's tested on its own, including 2,000 randomly generated tabs.
 
 ## Layout
@@ -170,7 +186,7 @@ docker/             MySQL's first-start script, which adds the test database
 
 1. Core ledger and REST API, in memory. **Done.**
 2. MySQL storage, with migrations, and Docker Compose to run it all with one command. **Done.**
-3. A phone-first web app: open the link, see your balance, add an expense in a few taps. **The first version works**, in React and TypeScript.
+3. A phone-first web app: open the link, see your balance, add an expense in a few taps, fix a mistake, and keep it on the home screen. **Done**, in React and TypeScript.
 4. Live updates over WebSockets, so an expense added on one phone shows on the others. Redis pub/sub will let it work across more than one server.
 5. Reminders: a queue (RabbitMQ) and a worker that nudges anyone who has owed money for a week.
 6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test.

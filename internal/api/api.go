@@ -4,8 +4,10 @@
 // A group is reached by its ID, which is the secret in its link: anyone
 // with the link can see the group and add to it, so it can be shared in a
 // household's chat with no accounts to make. Amounts are strings ("12.50").
-// Requests that save something accept an Idempotency-Key header, so a
-// double tap or a retry saves once.
+// Requests that add something accept an Idempotency-Key header, so a
+// double tap or a retry saves once. Changing or deleting an expense needs
+// an If-Match header with the version it was read at, so that a change
+// someone else made meanwhile isn't overwritten unseen.
 package api
 
 import (
@@ -19,6 +21,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -55,14 +59,17 @@ func New(s store.Store, log *slog.Logger, app fs.FS) (http.Handler, error) {
 	mux.Handle("POST /api/groups/{group}/members", srv.handle(srv.addMember))
 	mux.Handle("GET /api/groups/{group}/expenses", srv.handle(srv.listExpenses))
 	mux.Handle("POST /api/groups/{group}/expenses", srv.handle(srv.addExpense))
+	mux.Handle("PUT /api/groups/{group}/expenses/{expense}", srv.handle(srv.updateExpense))
+	mux.Handle("DELETE /api/groups/{group}/expenses/{expense}", srv.handle(srv.deleteExpense))
 	mux.Handle("GET /api/groups/{group}/payments", srv.handle(srv.listPayments))
 	mux.Handle("POST /api/groups/{group}/payments", srv.handle(srv.addPayment))
+	mux.Handle("DELETE /api/groups/{group}/payments/{payment}", srv.handle(srv.deletePayment))
 	mux.Handle("GET /api/groups/{group}/balances", srv.handle(srv.balances))
 	return srv.logRequests(mux), nil
 }
 
 // A handlerFunc answers with a status and a body to send as JSON, or an
-// error, which handle turns into a status and a message.
+// error, which handle turns into a status and a message. A 204 has no body.
 type handlerFunc func(w http.ResponseWriter, r *http.Request) (int, any, error)
 
 func (s *server) handle(h handlerFunc) http.Handler {
@@ -77,11 +84,19 @@ func (s *server) handle(h handlerFunc) http.Handler {
 			}
 			body = map[string]string{"error": msg}
 		}
+		if status == http.StatusNoContent {
+			w.WriteHeader(status)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(body)
 	})
 }
+
+// errNoIfMatch is a change to an expense sent without the version it was
+// made to.
+var errNoIfMatch = errors.New(`changing an expense needs an If-Match header with the version you read, such as "3"`)
 
 // badRequest marks an error as the client's to fix.
 type badRequest struct{ error }
@@ -103,6 +118,10 @@ func statusOf(err error) int {
 	// different request.
 	case errors.Is(err, store.ErrKeyReused):
 		return http.StatusUnprocessableEntity
+	case errors.Is(err, store.ErrConflict):
+		return http.StatusPreconditionFailed
+	case errors.Is(err, errNoIfMatch):
+		return http.StatusPreconditionRequired
 	case errors.As(err, &bad),
 		errors.Is(err, store.ErrNotMember),
 		errors.Is(err, store.ErrGroupFull),
@@ -220,8 +239,8 @@ func (s *server) listExpenses(_ http.ResponseWriter, r *http.Request) (int, any,
 	return http.StatusOK, e, err
 }
 
-// expenseRequest is a new expense. Without a split it is shared equally by
-// everyone in the group.
+// expenseRequest is an expense to add, or what to change one to. Without a
+// split it is shared equally by everyone in the group.
 type expenseRequest struct {
 	Description string    `json:"description"`
 	Amount      money.Sen `json:"amount"`
@@ -247,17 +266,106 @@ func (s *server) addExpense(w http.ResponseWriter, r *http.Request) (int, any, e
 	if err != nil {
 		return 0, nil, err
 	}
-	g, err := s.store.Group(r.Context(), r.PathValue("group"))
+	e, err := s.expense(r, req)
 	if err != nil {
 		return 0, nil, err
+	}
+	saved, replayed, err := s.store.AddExpense(r.Context(), r.PathValue("group"), e, idem)
+	return created(replayed), saved, err
+}
+
+// updateExpense changes an expense to what the request says, as for adding
+// one. Sent again after it went through, it finds the expense already as
+// it asks, and answers as the first time rather than with a conflict.
+func (s *server) updateExpense(w http.ResponseWriter, r *http.Request) (int, any, error) {
+	version, err := ifMatch(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	var req expenseRequest
+	if _, err := decode(w, r, &req); err != nil {
+		return 0, nil, err
+	}
+	e, err := s.expense(r, req)
+	if err != nil {
+		return 0, nil, err
+	}
+	ctx, groupID, id := r.Context(), r.PathValue("group"), r.PathValue("expense")
+	saved, err := s.store.UpdateExpense(ctx, groupID, id, version, e)
+	if errors.Is(err, store.ErrConflict) {
+		if now, ok := s.findExpense(r, id); ok && sameContent(now, e) {
+			saved, err = now, nil
+		}
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	w.Header().Set("ETag", etag(saved.Version))
+	return http.StatusOK, saved, nil
+}
+
+func (s *server) deleteExpense(_ http.ResponseWriter, r *http.Request) (int, any, error) {
+	version, err := ifMatch(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	err = s.store.DeleteExpense(r.Context(), r.PathValue("group"), r.PathValue("expense"), version)
+	return http.StatusNoContent, nil, err
+}
+
+// findExpense looks for an expense in the request's group.
+func (s *server) findExpense(r *http.Request, id string) (store.Expense, bool) {
+	expenses, err := s.store.Expenses(r.Context(), r.PathValue("group"))
+	if err != nil {
+		return store.Expense{}, false
+	}
+	i := slices.IndexFunc(expenses, func(e store.Expense) bool { return e.ID == id })
+	if i < 0 {
+		return store.Expense{}, false
+	}
+	return expenses[i], true
+}
+
+// sameContent reports whether two expenses say the same thing, whatever
+// their IDs and versions.
+func sameContent(a, b store.Expense) bool {
+	return a.Description == b.Description && a.Amount == b.Amount && a.PaidBy == b.PaidBy &&
+		a.SpentOn == b.SpentOn && slices.Equal(a.Shares, b.Shares)
+}
+
+// ifMatch reads the version from an If-Match header. It holds the ETag of
+// the expense as it was read, which is its version in quotes, such as "3".
+func ifMatch(r *http.Request) (int64, error) {
+	h := r.Header.Get("If-Match")
+	if h == "" {
+		return 0, errNoIfMatch
+	}
+	digits, quoted := strings.CutPrefix(h, `"`)
+	digits, closed := strings.CutSuffix(digits, `"`)
+	version, err := strconv.ParseInt(digits, 10, 64)
+	if !quoted || !closed || err != nil || version < 1 {
+		return 0, invalid(`If-Match must be the version you read in quotes, such as "3"`)
+	}
+	return version, nil
+}
+
+// etag is the ETag of an expense at a version.
+func etag(version int64) string { return `"` + strconv.FormatInt(version, 10) + `"` }
+
+// expense turns a request to add or change an expense into the expense,
+// checking it and splitting its amount.
+func (s *server) expense(r *http.Request, req expenseRequest) (store.Expense, error) {
+	g, err := s.store.Group(r.Context(), r.PathValue("group"))
+	if err != nil {
+		return store.Expense{}, err
 	}
 	desc, err := name("the description", req.Description, 200)
 	if err != nil {
-		return 0, nil, err
+		return store.Expense{}, err
 	}
 	spentOn, err := s.date("spentOn", req.SpentOn)
 	if err != nil {
-		return 0, nil, err
+		return store.Expense{}, err
 	}
 
 	var shares []ledger.Share
@@ -282,17 +390,15 @@ func (s *server) addExpense(w http.ResponseWriter, r *http.Request) (int, any, e
 		err = invalid(`split.type must be "equal", "shares" or "exact"`)
 	}
 	if err != nil {
-		return 0, nil, err
+		return store.Expense{}, err
 	}
-
-	e, replayed, err := s.store.AddExpense(r.Context(), g.ID, store.Expense{
+	return store.Expense{
 		Description: desc,
 		Amount:      req.Amount,
 		PaidBy:      req.PaidBy,
 		SpentOn:     spentOn,
 		Shares:      shares,
-	}, idem)
-	return created(replayed), e, err
+	}, nil
 }
 
 func (s *server) listPayments(_ http.ResponseWriter, r *http.Request) (int, any, error) {
@@ -329,6 +435,11 @@ func (s *server) addPayment(w http.ResponseWriter, r *http.Request) (int, any, e
 		From: req.From, To: req.To, Amount: req.Amount, PaidOn: paidOn,
 	}, idem)
 	return created(replayed), p, err
+}
+
+func (s *server) deletePayment(_ http.ResponseWriter, r *http.Request) (int, any, error) {
+	err := s.store.DeletePayment(r.Context(), r.PathValue("group"), r.PathValue("payment"))
+	return http.StatusNoContent, nil, err
 }
 
 // created is 201 for something new, and 200 when a retried request gets
