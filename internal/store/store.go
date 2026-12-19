@@ -55,6 +55,25 @@ type Payment struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+// MaxSubscriptions is the most browsers that can remind one person.
+// Subscribing another forgets the one subscribed longest ago.
+const MaxSubscriptions = 10
+
+// Subscription is a browser to remind someone on: a Web Push subscription,
+// with the browser's keys in base64url.
+type Subscription struct {
+	Endpoint string `json:"endpoint"`
+	P256DH   string `json:"p256dh"`
+	Auth     string `json:"auth"`
+}
+
+// Subscriber is someone with at least one browser to remind them.
+type Subscriber struct {
+	GroupID    string
+	MemberID   string
+	RemindedAt time.Time // the zero time if never
+}
+
 // Idempotency makes a request safe to send twice: after a double tap, or a
 // retry when the connection dropped before the answer came back. Key is
 // chosen by the client, one per action. Fingerprint is a hash of the
@@ -112,4 +131,35 @@ type Store interface {
 	// changed, so it needs no version. Its key stays used, as with
 	// DeleteExpense.
 	DeletePayment(ctx context.Context, groupID, id string) error
+
+	// Subscribe has the browser at sub.Endpoint remind someone in the
+	// group, with sub's keys: subscribing it again changes them. It returns
+	// ErrNotFound for an unknown group, and ErrNotMember for someone not in
+	// it, as do Unsubscribe and Subscriptions.
+	Subscribe(ctx context.Context, groupID, memberID string, sub Subscription) error
+	// Unsubscribe stops the browser at endpoint reminding someone. It's no
+	// error if it wasn't.
+	Unsubscribe(ctx context.Context, groupID, memberID, endpoint string) error
+	// Subscriptions gives the browsers that remind someone, subscribed
+	// longest ago first.
+	Subscriptions(ctx context.Context, groupID, memberID string) ([]Subscription, error)
+	// ForgetEndpoint stops the browser at endpoint reminding anyone, in any
+	// group, as when its push service says it's gone.
+	ForgetEndpoint(ctx context.Context, endpoint string) error
+	// Subscribers gives everyone with a browser to remind them, who hasn't
+	// been reminded since since.
+	Subscribers(ctx context.Context, since time.Time) ([]Subscriber, error)
+	// ClaimReminder records that someone is reminded at at, unless they
+	// have been since since, and reports whether it did. Of several workers
+	// deciding at once, one claims the reminder.
+	ClaimReminder(ctx context.Context, groupID, memberID string, at, since time.Time) (bool, error)
+	// ReleaseReminder undoes the claim made at at, if it's still the last,
+	// as when the reminder couldn't be sent on its way. The person is then
+	// as if never reminded.
+	ReleaseReminder(ctx context.Context, groupID, memberID string, at time.Time) error
+
+	// Key gives the value kept under name. If there is none, it keeps and
+	// gives the value newValue returns. Of several servers asking at once,
+	// every one gets the same value.
+	Key(ctx context.Context, name string, newValue func() ([]byte, error)) ([]byte, error)
 }

@@ -5,6 +5,7 @@ import { day } from "./dates";
 import { abs, fromAPI, rm } from "./money";
 import { AddPerson, ShareLink, WhoAreYou } from "./People";
 import { PaymentDetails, RecordPayment } from "./RecordPayment";
+import { forgetMe, Reminders } from "./reminders";
 import { useLive } from "./live";
 import { Link } from "./router";
 import { forget, remember, whoAmI } from "./storage";
@@ -84,7 +85,17 @@ export function GroupPage({ id }: { id: string }) {
   if (!iAm) {
     return <WhoAreYou group={g} onChoose={choose} />;
   }
-  return <Tab group={g} me={iAm} onSwitch={() => choose(null)} />;
+  return (
+    <Tab
+      group={g}
+      me={iAm}
+      onSwitch={() => {
+        // Someone else's reminders shouldn't come to this device.
+        forgetMe(id, iAm.id);
+        choose(null);
+      }}
+    />
+  );
 }
 
 type Sheet =
@@ -166,6 +177,8 @@ function Tab({ group, me, onSwitch }: { group: Group; me: Member; onSwitch: () =
           <AddPerson group={group} />
         </div>
       </section>
+
+      <Reminders group={group} me={me} />
 
       <div className="dock">
         <button className="primary big" onClick={() => setSheet({ kind: "expense" })}>

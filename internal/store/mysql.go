@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
 	"errors"
@@ -351,6 +352,177 @@ func (s *MySQL) DeletePayment(ctx context.Context, groupID, id string) error {
 		}
 		return nil
 	})
+}
+
+func (s *MySQL) Subscribe(ctx context.Context, groupID, memberID string, sub Subscription) error {
+	hash := endpointHash(sub.Endpoint)
+	return s.write(ctx, func(tx *sql.Tx) error {
+		// With the person's row locked, browsers subscribing at once are
+		// counted one after another.
+		if err := memberOf(ctx, tx, groupID, memberID, true); err != nil {
+			return err
+		}
+		var seq int64
+		err := tx.QueryRowContext(ctx, `SELECT seq FROM subscriptions WHERE member_id = ? AND endpoint_hash = ?`,
+			memberID, hash).Scan(&seq)
+		switch {
+		case err == nil:
+			_, err = tx.ExecContext(ctx, `UPDATE subscriptions SET p256dh = ?, auth = ? WHERE seq = ?`,
+				sub.P256DH, sub.Auth, seq)
+		case errors.Is(err, sql.ErrNoRows):
+			_, err = tx.ExecContext(ctx, `INSERT INTO subscriptions
+				(group_id, member_id, endpoint, endpoint_hash, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				groupID, memberID, sub.Endpoint, hash, sub.P256DH, sub.Auth, s.timestamp())
+		}
+		if err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM subscriptions WHERE member_id = ?`, memberID).Scan(&n); err != nil {
+			return err
+		}
+		if n > MaxSubscriptions {
+			_, err = tx.ExecContext(ctx, `DELETE FROM subscriptions WHERE member_id = ? ORDER BY seq LIMIT ?`,
+				memberID, n-MaxSubscriptions)
+		}
+		return err
+	})
+}
+
+func (s *MySQL) Unsubscribe(ctx context.Context, groupID, memberID, endpoint string) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if err := memberOf(ctx, tx, groupID, memberID, false); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM subscriptions WHERE member_id = ? AND endpoint_hash = ?`,
+			memberID, endpointHash(endpoint))
+		return err
+	})
+}
+
+func (s *MySQL) Subscriptions(ctx context.Context, groupID, memberID string) ([]Subscription, error) {
+	subs := []Subscription{}
+	err := s.read(ctx, func(tx *sql.Tx) error {
+		if err := memberOf(ctx, tx, groupID, memberID, false); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx,
+			`SELECT endpoint, p256dh, auth FROM subscriptions WHERE member_id = ? ORDER BY seq`, memberID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var sub Subscription
+			if err := rows.Scan(&sub.Endpoint, &sub.P256DH, &sub.Auth); err != nil {
+				return err
+			}
+			subs = append(subs, sub)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return subs, nil
+}
+
+func (s *MySQL) ForgetEndpoint(ctx context.Context, endpoint string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM subscriptions WHERE endpoint_hash = ?`, endpointHash(endpoint))
+	return err
+}
+
+func (s *MySQL) Subscribers(ctx context.Context, since time.Time) ([]Subscriber, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT m.group_id, m.id, m.reminded_at FROM members m
+		WHERE EXISTS (SELECT 1 FROM subscriptions s WHERE s.member_id = m.id)
+		AND (m.reminded_at IS NULL OR m.reminded_at < ?)`, since.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	due := []Subscriber{}
+	for rows.Next() {
+		var sub Subscriber
+		var at sql.NullTime
+		if err := rows.Scan(&sub.GroupID, &sub.MemberID, &at); err != nil {
+			return nil, err
+		}
+		sub.RemindedAt = at.Time
+		due = append(due, sub)
+	}
+	return due, rows.Err()
+}
+
+func (s *MySQL) ClaimReminder(ctx context.Context, groupID, memberID string, at, since time.Time) (bool, error) {
+	if !maybeID(groupID) || !maybeID(memberID) {
+		return false, nil
+	}
+	// The row's lock has claims made at once wait for each other, and each
+	// checks reminded_at as the one before left it.
+	res, err := s.db.ExecContext(ctx, `UPDATE members SET reminded_at = ?
+		WHERE id = ? AND group_id = ? AND (reminded_at IS NULL OR reminded_at < ?)`,
+		at.UTC().Truncate(time.Microsecond), memberID, groupID, since.UTC())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *MySQL) ReleaseReminder(ctx context.Context, groupID, memberID string, at time.Time) error {
+	if !maybeID(groupID) || !maybeID(memberID) {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE members SET reminded_at = NULL
+		WHERE id = ? AND group_id = ? AND reminded_at = ?`, memberID, groupID, at.UTC().Truncate(time.Microsecond))
+	return err
+}
+
+func (s *MySQL) Key(ctx context.Context, name string, newValue func() ([]byte, error)) ([]byte, error) {
+	var v []byte
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM server_keys WHERE name = ?`, name).Scan(&v)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return v, err
+	}
+	made, err := newValue()
+	if err != nil {
+		return nil, err
+	}
+	// Of servers making one at once, the first to insert it wins, and the
+	// rest read what it made.
+	_, err = s.db.ExecContext(ctx, `INSERT INTO server_keys (name, value, created_at) VALUES (?, ?, ?)`,
+		name, made, s.timestamp())
+	if err != nil && !errors.Is(err, errDuplicate) {
+		return nil, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT value FROM server_keys WHERE name = ?`, name).Scan(&v)
+	return v, err
+}
+
+// memberOf returns ErrNotFound for an unknown group, and ErrNotMember for
+// someone not in it. With lock, it locks the person's row until tx ends.
+func memberOf(ctx context.Context, tx *sql.Tx, groupID, memberID string, lock bool) error {
+	if err := groupExists(ctx, tx, groupID); err != nil {
+		return err
+	}
+	if !maybeID(memberID) {
+		return ErrNotMember
+	}
+	query := `SELECT 1 FROM members WHERE id = ? AND group_id = ?`
+	if lock {
+		query += ` FOR UPDATE`
+	}
+	var found int
+	err := tx.QueryRowContext(ctx, query, memberID, groupID).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotMember
+	}
+	return err
+}
+
+func endpointHash(endpoint string) []byte {
+	h := sha256.Sum256([]byte(endpoint))
+	return h[:]
 }
 
 // timestamp is the time now, cut to the microsecond that DATETIME(6)

@@ -15,9 +15,14 @@
 // news of changes to the other servers through Redis, so the browsers
 // watching a group hear of a change saved through any server. Without it,
 // news reaches only the browsers watching through this one.
+//
+// With ERANOS_REMINDERS=true, the web app offers reminders: a notification
+// on the phone of anyone who has owed money for a week. Set it only when
+// cmd/eranos-worker runs, which sends them, with the same MySQL database.
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,6 +31,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -54,9 +60,18 @@ func main() {
 		app, webApp = os.DirFS(dir), dir
 	}
 
+	reminders, err := strconv.ParseBool(cmp.Or(os.Getenv("ERANOS_REMINDERS"), "false"))
+	if err != nil {
+		log.Error("ERANOS_REMINDERS must be true or false")
+		os.Exit(1)
+	}
 	st, storage, closeStore, err := openStore(ctx)
 	if err != nil {
 		log.Error("opening the store", "err", err)
+		os.Exit(1)
+	}
+	if reminders && storage != "MySQL" {
+		log.Error("reminders need MySQL: the worker that sends them reads the same database")
 		os.Exit(1)
 	}
 	redis.SetLogger(redisLog{log})
@@ -74,7 +89,7 @@ func main() {
 		}
 	}()
 
-	handler, err := api.New(st, hub, log, app)
+	handler, err := api.New(st, hub, log, api.Options{App: app, Reminders: reminders})
 	if err != nil {
 		log.Error("serving the web app", "err", err)
 		os.Exit(1)
@@ -108,7 +123,7 @@ func main() {
 		}
 	}()
 
-	log.Info("listening", "url", "http://"+addr, "storage", storage, "web", webApp, "live", news)
+	log.Info("listening", "url", "http://"+addr, "storage", storage, "web", webApp, "live", news, "reminders", reminders)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Error("server stopped", "err", err)
 		os.Exit(1)

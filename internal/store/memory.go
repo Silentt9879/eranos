@@ -15,6 +15,11 @@ type Memory struct {
 	mu     sync.Mutex
 	groups map[string]*memGroup
 	now    func() time.Time
+
+	// By member: member IDs are unique across groups.
+	subs     map[string][]Subscription
+	reminded map[string]time.Time
+	keys     map[string][]byte
 }
 
 var _ Store = (*Memory)(nil)
@@ -45,7 +50,13 @@ type prior struct {
 
 // NewMemory returns an empty Memory store.
 func NewMemory() *Memory {
-	return &Memory{groups: map[string]*memGroup{}, now: time.Now}
+	return &Memory{
+		groups:   map[string]*memGroup{},
+		now:      time.Now,
+		subs:     map[string][]Subscription{},
+		reminded: map[string]time.Time{},
+		keys:     map[string][]byte{},
+	}
 }
 
 // newID returns 128 random bits as 26 letters and digits: impossible to
@@ -290,4 +301,126 @@ func (g *memGroup) copy() Group {
 func copyExpense(e Expense) Expense {
 	e.Shares = slices.Clone(e.Shares)
 	return e
+}
+
+// member returns ErrNotFound for an unknown group, and ErrNotMember for
+// someone not in it. m.mu must be held.
+func (m *Memory) member(groupID, memberID string) error {
+	g, ok := m.groups[groupID]
+	if !ok {
+		return ErrNotFound
+	}
+	if !g.isMember(memberID) {
+		return ErrNotMember
+	}
+	return nil
+}
+
+func (m *Memory) Subscribe(_ context.Context, groupID, memberID string, sub Subscription) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.member(groupID, memberID); err != nil {
+		return err
+	}
+	subs := slices.Clone(m.subs[memberID])
+	i := slices.IndexFunc(subs, func(s Subscription) bool { return s.Endpoint == sub.Endpoint })
+	if i >= 0 {
+		subs[i] = sub
+	} else {
+		subs = append(subs, sub)
+	}
+	if len(subs) > MaxSubscriptions {
+		subs = subs[len(subs)-MaxSubscriptions:]
+	}
+	m.subs[memberID] = subs
+	return nil
+}
+
+func (m *Memory) Unsubscribe(_ context.Context, groupID, memberID, endpoint string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.member(groupID, memberID); err != nil {
+		return err
+	}
+	m.forget(memberID, endpoint)
+	return nil
+}
+
+// forget stops the browser at endpoint reminding someone. m.mu must be held.
+func (m *Memory) forget(memberID, endpoint string) {
+	subs := slices.DeleteFunc(slices.Clone(m.subs[memberID]), func(s Subscription) bool { return s.Endpoint == endpoint })
+	if len(subs) == 0 {
+		delete(m.subs, memberID)
+	} else {
+		m.subs[memberID] = subs
+	}
+}
+
+func (m *Memory) Subscriptions(_ context.Context, groupID, memberID string) ([]Subscription, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.member(groupID, memberID); err != nil {
+		return nil, err
+	}
+	return append([]Subscription{}, m.subs[memberID]...), nil
+}
+
+func (m *Memory) ForgetEndpoint(_ context.Context, endpoint string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for memberID := range m.subs {
+		m.forget(memberID, endpoint)
+	}
+	return nil
+}
+
+func (m *Memory) Subscribers(_ context.Context, since time.Time) ([]Subscriber, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	due := []Subscriber{}
+	for _, g := range m.groups {
+		for _, mem := range g.Members {
+			at := m.reminded[mem.ID]
+			if len(m.subs[mem.ID]) > 0 && (at.IsZero() || at.Before(since)) {
+				due = append(due, Subscriber{GroupID: g.ID, MemberID: mem.ID, RemindedAt: at})
+			}
+		}
+	}
+	return due, nil
+}
+
+func (m *Memory) ClaimReminder(_ context.Context, groupID, memberID string, at, since time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.member(groupID, memberID) != nil {
+		return false, nil
+	}
+	if last := m.reminded[memberID]; !last.IsZero() && !last.Before(since) {
+		return false, nil
+	}
+	m.reminded[memberID] = at.UTC().Truncate(time.Microsecond)
+	return true, nil
+}
+
+func (m *Memory) ReleaseReminder(_ context.Context, groupID, memberID string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.member(groupID, memberID) == nil && m.reminded[memberID].Equal(at.UTC().Truncate(time.Microsecond)) {
+		delete(m.reminded, memberID)
+	}
+	return nil
+}
+
+func (m *Memory) Key(_ context.Context, name string, newValue func() ([]byte, error)) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v, ok := m.keys[name]; ok {
+		return slices.Clone(v), nil
+	}
+	v, err := newValue()
+	if err != nil {
+		return nil, err
+	}
+	m.keys[name] = slices.Clone(v)
+	return v, nil
 }

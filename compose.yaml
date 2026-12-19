@@ -1,14 +1,20 @@
-# Eranos's API with MySQL, and Redis to pass news of changes between
-# servers. Start them all with:  docker compose up --build
+# Eranos's API with MySQL, Redis to pass news of changes between servers,
+# and the worker that sends reminders, through RabbitMQ. Start them all
+# with:  docker compose up --build
 #
-# The API is at http://127.0.0.1:8080, MySQL at 127.0.0.1:3306, and Redis
-# at 127.0.0.1:6379. They listen only on this computer. The data is kept in
-# the mysql-data volume until "docker compose down -v".
+# The API is at http://127.0.0.1:8080, MySQL at 127.0.0.1:3306, Redis at
+# 127.0.0.1:6379, and RabbitMQ at 127.0.0.1:5672, with its management page
+# at http://127.0.0.1:15672. They listen only on this computer. The data
+# is kept in the mysql-data and rabbitmq-data volumes until
+# "docker compose down -v".
 #
-# The database password is for local use. To choose another, set
-# ERANOS_DB_PASSWORD, in a .env file beside this one, say. It only takes
-# effect when MySQL first sets up its data, so run "down -v" after
-# changing it.
+# The passwords are for local use. To choose others, set
+# ERANOS_DB_PASSWORD and ERANOS_MQ_PASSWORD, in a .env file beside this
+# one, say. They only take effect when MySQL and RabbitMQ first set up
+# their data, so run "down -v" after changing them.
+#
+# Set ERANOS_PUSH_CONTACT there too, to a mailto: or https: URL at which
+# the push services can reach you: Apple's refuses reminders without one.
 
 name: eranos
 
@@ -18,6 +24,7 @@ services:
     environment:
       ERANOS_MYSQL_DSN: "eranos:${ERANOS_DB_PASSWORD:-eranos}@tcp(mysql:3306)/eranos"
       ERANOS_REDIS_URL: "redis://redis:6379/0"
+      ERANOS_REMINDERS: "true"
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -29,6 +36,26 @@ services:
     # On stop, the API gives requests in progress up to 5 seconds to finish.
     # Docker may kill it sooner: Docker Desktop did after 3 seconds.
     stop_grace_period: 10s
+
+  worker:
+    build: .
+    entrypoint: ["/eranos-worker"]
+    environment:
+      ERANOS_MYSQL_DSN: "eranos:${ERANOS_DB_PASSWORD:-eranos}@tcp(mysql:3306)/eranos"
+      ERANOS_AMQP_URL: "amqp://eranos:${ERANOS_MQ_PASSWORD:-eranos}@rabbitmq:5672/"
+      ERANOS_PUSH_CONTACT: ${ERANOS_PUSH_CONTACT:-}
+      # To try reminders out, sooner than a week, or at any hour.
+      ERANOS_REMIND_AFTER: ${ERANOS_REMIND_AFTER:-}
+      ERANOS_REMIND_HOURS: ${ERANOS_REMIND_HOURS:-}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+    # On stop, the worker takes no more reminders, and gives the ones in
+    # progress up to 20 seconds. One cut off goes back on the queue.
+    stop_grace_period: 30s
 
   mysql:
     image: mysql:8.4
@@ -71,5 +98,29 @@ services:
       retries: 30
     restart: unless-stopped
 
+  rabbitmq:
+    image: rabbitmq:4.2-management-alpine
+    # RabbitMQ keeps its data under its node's name, which comes from the
+    # host name: a fixed one keeps the queues when the container is made
+    # again.
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: eranos
+      RABBITMQ_DEFAULT_PASS: ${ERANOS_MQ_PASSWORD:-eranos}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:5672:5672"
+      # The management page, to look at the queues: http://127.0.0.1:15672
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    restart: unless-stopped
+    stop_grace_period: 30s
+
 volumes:
   mysql-data:
+  rabbitmq-data:

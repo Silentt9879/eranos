@@ -49,7 +49,7 @@ func startLive(t *testing.T) *liveServer {
 	t.Helper()
 	hub := live.NewHub(nil)
 	logs := &lockedBuffer{}
-	h, err := New(store.NewMemory(), hub, slog.New(slog.NewTextHandler(logs, nil)), nil)
+	h, err := New(store.NewMemory(), hub, slog.New(slog.NewTextHandler(logs, nil)), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

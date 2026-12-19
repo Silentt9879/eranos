@@ -20,6 +20,7 @@ Eranos keeps one shared tab per house or trip. Anyone in it adds what they paid,
 - **Fixing a mistake.** Tap an expense to change or delete it, or a payment to delete it. If someone else changed that expense while you had it open, your change is refused rather than saved over theirs, and the app shows you theirs.
 - **On the home screen.** The app can be added to a phone's home screen. Added from a group's page, it opens that group.
 - **Live.** While a group's page is open, what the others add, change or delete shows on it without reloading. If the connection drops, the page says so, and catches up once it's back. With Redis, this works across several servers.
+- **Reminders.** Turn them on in a group, and if you've owed money there for a week, your phone gets a notification: "You owe Mei RM50.00". They come at most once a week, between 10 in the morning and 8 at night, Malaysian time. A worker sends them, through a RabbitMQ queue and the browser's own push service. On an iPhone or iPad, they come only to the app added to the Home Screen.
 - **Safe retries.** Send an `Idempotency-Key` header and the same request is saved once, however many times it arrives.
 - **Kept in MySQL, or in memory.** Give it a MySQL database and the tab is kept there. Without one, everything is kept in memory and is gone when the server stops.
 - **No accounts.** The first time a link is opened on a phone, the app asks who you are, and the phone remembers.
@@ -73,9 +74,26 @@ $env:ERANOS_TEST_REDIS_URL = "redis://127.0.0.1:6379/0"
 go test ./internal/live/
 ```
 
+Reminders need MySQL, and RabbitMQ 4 or later. The worker checks every minute who is due one, puts each on a queue in RabbitMQ, and sends the reminders on the queue. Several workers can run at once. Tell the server it runs, so that the app offers reminders:
+
+```powershell
+# The worker, in one window:
+$env:ERANOS_MYSQL_DSN = "eranos:secret@tcp(127.0.0.1:3306)/eranos"
+$env:ERANOS_AMQP_URL = "amqp://eranos:secret@127.0.0.1:5672/"
+$env:ERANOS_PUSH_CONTACT = "mailto:you@example.com"   # how push services can reach you
+go run ./cmd/eranos-worker
+
+# The server, in another, with the same database:
+$env:ERANOS_MYSQL_DSN = "eranos:secret@tcp(127.0.0.1:3306)/eranos"
+$env:ERANOS_REMINDERS = "true"
+go run ./cmd/eranos
+```
+
+Apple's push service refuses reminders without `ERANOS_PUSH_CONTACT`, so without it, Safari gets none. To try reminders without waiting a week, set `ERANOS_REMIND_AFTER` (`"2m"`, say) and `ERANOS_REMIND_HOURS` (`"0-24"` for any hour) for the worker. Browsers offer push only to a page from `https`, or from this computer. The queue's tests run when `ERANOS_TEST_AMQP_URL` names a RabbitMQ. They make queues of their own, and delete them.
+
 ### With Docker
 
-Docker Compose runs the server, the web app, MySQL 8.4 and Redis 8.12 together, with no Go, Node, MySQL or Redis to install:
+Docker Compose runs the server, the web app, the worker, MySQL 8.4, Redis 8.12 and RabbitMQ 4.2 together, with no Go, Node, MySQL, Redis or RabbitMQ to install:
 
 ```powershell
 docker compose up --build    # the app at http://127.0.0.1:8080, its data kept in MySQL
@@ -83,11 +101,19 @@ docker compose down          # stop, keeping the data
 docker compose down -v       # stop, and delete the data
 ```
 
-They listen only on this computer: MySQL is at 127.0.0.1:3306, and Redis at 127.0.0.1:6379. MySQL's password is `eranos`, for local use: set `ERANOS_DB_PASSWORD` (in a `.env` file, say) before the first start to choose another. MySQL also has a database for the store's tests, and Redis serves the live updates' tests:
+They listen only on this computer: MySQL is at 127.0.0.1:3306, Redis at 127.0.0.1:6379, and RabbitMQ at 127.0.0.1:5672, with its management page at http://127.0.0.1:15672. The passwords of MySQL and RabbitMQ are `eranos`, for local use: set `ERANOS_DB_PASSWORD` and `ERANOS_MQ_PASSWORD` (in a `.env` file, say) before the first start to choose others. Set `ERANOS_PUSH_CONTACT` there too. To try reminders out, start it with `ERANOS_REMIND_AFTER` and `ERANOS_REMIND_HOURS` set:
+
+```powershell
+$env:ERANOS_REMIND_AFTER = "2m"; $env:ERANOS_REMIND_HOURS = "0-24"
+docker compose up -d
+```
+
+MySQL also has a database for the store's tests, and Redis and RabbitMQ serve the other tests:
 
 ```powershell
 $env:ERANOS_TEST_MYSQL_DSN = "eranos:eranos@tcp(127.0.0.1:3306)/eranos_test"
 $env:ERANOS_TEST_REDIS_URL = "redis://127.0.0.1:6379/0"
+$env:ERANOS_TEST_AMQP_URL = "amqp://eranos:eranos@127.0.0.1:5672/"
 go test ./...
 ```
 
@@ -145,6 +171,9 @@ All requests and answers are JSON. Amounts are strings with up to two decimals (
 | `DELETE /api/groups/{group}/payments/{payment}` | Deletes a payment |
 | `GET /api/groups/{group}/balances` | Everyone's balance, and the payments that would settle up |
 | `GET /api/groups/{group}/live` | A WebSocket that says each time the group changes |
+| `GET /api/push/key` | The key reminders are signed with: `{"key"}` |
+| `PUT /api/groups/{group}/members/{member}/reminders` | Reminds someone on a browser: its `PushSubscription`, as JSON |
+| `DELETE /api/groups/{group}/members/{member}/reminders` | Stops reminding someone on a browser: `{"endpoint"}` |
 | `GET /healthz` | `ok` while the server is up |
 
 An expense's `split` is optional; without one it's shared equally by everyone. Otherwise it's one of:
@@ -157,9 +186,11 @@ An expense has a `version`: 1 when it's added, and one more with each change. To
 
 The live WebSocket sends `{"type": "changed"}` each time something in the group is saved, and nothing else: to see what changed, read the group again. Read it again each time the connection opens, too, for anything missed while it was closed. Several changes close together may come as one message. The server pings every 30 seconds, and when it stops, it closes the connection with 1001 (going away): connect again, to another server if there is one. From a browser, it accepts a connection only for a page of its own, as the `Origin` header says.
 
+To have a browser remind someone, subscribe it with its push service, using the server's key as the `applicationServerKey`, and `PUT` what `PushSubscription.toJSON()` gives. Sending it again only updates it. Each person can have up to 10 browsers: an eleventh replaces the one added longest ago. The endpoint must be on the push service of Chrome, Firefox, Edge or Safari. When the server sends no reminders, these three answer 404.
+
 With the web app, the server also serves its pages: `/`, and `/g/{group}`, the address a group's link points to. Each group's page has a web app manifest of its own, at `/g/{group}/manifest.webmanifest`.
 
-Errors come back as `{"error": "..."}` in plain words. The status is 400 for a mistake in the request, 404 for an unknown group, expense or payment, 409 for a name already in the group, 412 for a change to an expense that someone has changed since, 422 for an `Idempotency-Key` reused with a different request, 428 for a change without `If-Match`, and 503 when no more browsers can watch the group live (100 on each server), or while the server is stopping. A retried request that was already saved gets `200` and the original record, instead of `201`.
+Errors come back as `{"error": "..."}` in plain words. The status is 400 for a mistake in the request, 404 for an unknown group, expense or payment, or for reminders on a server that sends none, 409 for a name already in the group, 412 for a change to an expense that someone has changed since, 422 for an `Idempotency-Key` reused with a different request, 428 for a change without `If-Match`, and 503 when no more browsers can watch the group live (100 on each server), or while the server is stopping. A retried request that was already saved gets `200` and the original record, instead of `201`.
 
 ## Decisions
 
@@ -179,6 +210,15 @@ Errors come back as `{"error": "..."}` in plain words. The status is 400 for a m
 - **Saving never waits for the news.** News goes out in the background, with 10 seconds to get there, so a save takes as long with Redis down as up. A group has news on its way at most once at a time: changes saved meanwhile go out after it, together. So while Redis is down, the news can't pile up. In a test with Redis stopped, a save took 0.25 seconds where it had taken 2.6 when it waited.
 - **A slow browser can't hold the others up.** Each browser watching has room for one piece of news. News that comes while it's full is folded into it, since "the group changed" twice means the same as once.
 - **Stopping sends browsers away.** The server closes live connections with "going away", and they reconnect, to another server if there is one. It also waits for the last news to go out. A live connection outlasts the server's read and write timeouts, so those are cleared for it.
+- **Reminders go through a queue.** Every minute, the worker works out who is due a reminder, and puts each on a queue in RabbitMQ, where it's kept on disk until it's sent. So a reminder survives the worker or RabbitMQ restarting. Each is handled at least once: one cut off as it was sent is sent again, and the phone shows the newer in place of the older.
+- **Each reminder is claimed in the database, once.** Before queueing one, the worker marks the person reminded, only if nobody has since a week ago. Of several workers checking at once, one queues it. If it can't be queued, the mark is undone, and the person is due again at the next check.
+- **Due means owing all week.** Someone is due when they've owed at least RM1.00 at every moment of the past week, going by the records as they are now, in the order they were added. A reminder that waited on the queue for more than an hour, or until after 8 at night, isn't sent: it goes back to be queued when it's time. Just before sending, the worker works out again what the person owes, so someone who has just paid isn't nagged, and the reminder says what they owe now.
+- **Only who and when go through the queue.** A job names the group, the person and when they were claimed. What the reminder says is worked out as it's sent.
+- **Push services see nothing of the tab.** Each reminder is encrypted for the browser (RFC 8291, checked against the RFC's own example), and signed with the server's key (VAPID, RFC 8292), which the database keeps for every server and worker. The push service sees only a hash, to replace an older reminder still waiting.
+- **Push goes only to push services.** Anyone with a group's link can name a browser's endpoint, so reminders go only to the push services of Chrome, Firefox, Edge and Safari, over https, following no redirects. A made-up endpoint can't aim the worker at anything else.
+- **Failing push services get another try.** A reminder a push service couldn't take (429, a 5xx, or no answer) waits a minute in a retry queue, then is sent again, only to the browsers that didn't get it, up to 5 times. Then it goes to a failed queue, to be looked at. A browser its push service says has gone (404 or 410) is forgotten.
+- **The worker reconnects to RabbitMQ itself.** When the connection drops, it dials again after 1, 2, 5, 10, then every 30 seconds, and the jobs it had taken go back on the queue. RabbitMQ's Go client has recovered on its own only since mid-2026 (v1.12), with fixes to it in every release since, while a loop of a few lines is easy to follow, and to test by cutting the connection.
+- **The app turns reminders on per group.** One push subscription serves every group a browser reminds you in. The phone keeps which groups those are, tells the server again each time a group's page opens, as browsers renew subscriptions, and drops the subscription with its last group. Saying you're someone else turns your reminders off.
 - **Money stays exact in the browser too.** The app keeps amounts as sen in a `bigint`, reads them by the server's rules, and is tested against the server's own cases.
 - **Saving is safe to repeat.** Each form keeps one Idempotency-Key while its request stays the same, so a double tap, or a resend after an answer that never came, saves once. Change the request and it gets a new key, since the server refuses a key reused for another one.
 - **One set of tests for every store.** Any store must pass the same tests (`internal/store/storetest`), from names that differ only in case to fifty retries of one request arriving at once, and twenty changes to one expense. So a store that keeps the data in a database can't quietly behave differently from the one in memory.
@@ -188,6 +228,7 @@ Errors come back as `{"error": "..."}` in plain words. The status is 400 for a m
 
 ```
 cmd/eranos/         The server
+cmd/eranos-worker/  The worker that sends reminders
 internal/money/     Amounts in sen: parsing, formatting, JSON
 internal/ledger/    Splitting, balances and settling up
 internal/store/     Groups, members, expenses and payments: in memory, or in MySQL
@@ -196,9 +237,12 @@ internal/store/     Groups, members, expenses and payments: in memory, or in MyS
 internal/api/       The HTTP API, and its WebSocket
 internal/live/      Live updates: who watches which group, and news between servers over Redis
 internal/web/       Serves the web app's built files
+internal/remind/    Reminders: who is due, what they say, queueing and sending them
+internal/queue/     Jobs kept in RabbitMQ: publishing, retrying, and the failed queue
+internal/push/      Web Push: encrypting, signing (VAPID) and sending to push services
 web/                The web app: React and TypeScript, built with Vite
-Dockerfile          The image: the app built with Node, and a static binary on distroless
-compose.yaml        The server, MySQL and Redis together, for Docker Compose
+Dockerfile          The image: the app built with Node, and static binaries on distroless
+compose.yaml        The server, the worker, MySQL, Redis and RabbitMQ together, for Docker Compose
 docker/             MySQL's first-start script, which adds the test database
 ```
 
@@ -208,6 +252,6 @@ docker/             MySQL's first-start script, which adds the test database
 2. MySQL storage, with migrations, and Docker Compose to run it all with one command. **Done.**
 3. A phone-first web app: open the link, see your balance, add an expense in a few taps, fix a mistake, and keep it on the home screen. **Done**, in React and TypeScript.
 4. Live updates over WebSockets, so an expense added on one phone shows on the others, with Redis pub/sub to pass the news between servers. **Done.**
-5. Reminders: a queue (RabbitMQ) and a worker that nudges anyone who has owed money for a week.
+5. Reminders: a queue (RabbitMQ) and a worker that nudges anyone who has owed money for a week. **Done**, as phone notifications.
 6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test.
 7. Deploy.

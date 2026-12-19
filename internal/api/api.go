@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -43,20 +44,33 @@ import (
 var myt = time.FixedZone("MYT", 8*60*60)
 
 type server struct {
-	store store.Store
-	hub   *live.Hub
-	log   *slog.Logger
-	now   func() time.Time
+	store     store.Store
+	hub       *live.Hub
+	log       *slog.Logger
+	now       func() time.Time
+	reminders bool
+
+	keyMu sync.Mutex
+	key   string // the public key for push services, once read
 }
 
-// New returns the server's handler: the API, and the web app when app holds
-// its built files. With app nil, it serves the API alone. Each change saved
-// to a group is passed on through hub, to the browsers watching it.
-func New(s store.Store, hub *live.Hub, log *slog.Logger, app fs.FS) (http.Handler, error) {
-	srv := &server{store: live.Publishing(s, hub, log), hub: hub, log: log, now: time.Now}
+// Options are what the server serves besides the API.
+type Options struct {
+	// App holds the web app's built files, to serve it too. Nil serves the
+	// API alone.
+	App fs.FS
+	// Reminders says that a worker (cmd/eranos-worker) sends reminders, from
+	// the same database: the app offers them only then.
+	Reminders bool
+}
+
+// New returns the server's handler. Each change saved to a group is passed
+// on through hub, to the browsers watching it.
+func New(s store.Store, hub *live.Hub, log *slog.Logger, opt Options) (http.Handler, error) {
+	srv := &server{store: live.Publishing(s, hub, log), hub: hub, log: log, now: time.Now, reminders: opt.Reminders}
 	mux := http.NewServeMux()
-	if app != nil {
-		if err := web.Register(mux, app); err != nil {
+	if opt.App != nil {
+		if err := web.Register(mux, opt.App); err != nil {
 			return nil, err
 		}
 	}
@@ -73,6 +87,9 @@ func New(s store.Store, hub *live.Hub, log *slog.Logger, app fs.FS) (http.Handle
 	mux.Handle("DELETE /api/groups/{group}/payments/{payment}", srv.handle(srv.deletePayment))
 	mux.Handle("GET /api/groups/{group}/balances", srv.handle(srv.balances))
 	mux.HandleFunc("GET /api/groups/{group}/live", srv.watch)
+	mux.Handle("GET /api/push/key", srv.handle(srv.pushKey))
+	mux.Handle("PUT /api/groups/{group}/members/{member}/reminders", srv.handle(srv.subscribe))
+	mux.Handle("DELETE /api/groups/{group}/members/{member}/reminders", srv.handle(srv.unsubscribe))
 	return srv.logRequests(mux), nil
 }
 
@@ -124,7 +141,7 @@ func invalid(format string, args ...any) error {
 func statusOf(err error) int {
 	var bad badRequest
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, errNoReminders):
 		return http.StatusNotFound
 	case errors.Is(err, store.ErrNameTaken):
 		return http.StatusConflict

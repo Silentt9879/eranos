@@ -38,6 +38,11 @@ func Register(mux *http.ServeMux, app fs.FS) error {
 	mux.HandleFunc("GET /assets/{file...}", func(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, app, "assets/"+r.PathValue("file"), "public, max-age=31536000, immutable")
 	})
+	// The service worker, which shows reminders, keeps its name too, and
+	// the browser must check for a new one each time, as for the page.
+	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {
+		serve(w, r, app, "sw.js", "no-cache")
+	})
 	// Files from Vite's public folder, such as the icon, keep their names.
 	mux.HandleFunc("GET /{file}", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("file") == "index.html" {

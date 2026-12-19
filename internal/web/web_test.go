@@ -15,6 +15,7 @@ var app = fstest.MapFS{
 	"assets/index-C7aa.css":     {Data: []byte("body{}")},
 	"assets/fonts/x-1a2b.woff2": {Data: []byte("font")},
 	"icon.svg":                  {Data: []byte("<svg/>")},
+	"sw.js":                     {Data: []byte("self.addEventListener('push', () => {})")},
 	"manifest.webmanifest": {Data: []byte(`{"name":"Eranos","start_url":"/","id":"/","display":"standalone",` +
 		`"icons":[{"src":"/icon-192.png","sizes":"192x192","type":"image/png"}]}`)},
 }
@@ -122,6 +123,18 @@ func TestAssetsAreKeptForAYear(t *testing.T) {
 	rec := get(mux, "/icon.svg")
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/svg+xml" || rec.Header().Get("Cache-Control") != "public, max-age=3600" {
 		t.Errorf("/icon.svg: %d %v", rec.Code, rec.Header())
+	}
+}
+
+// The service worker is checked for a new version each time, as the page
+// is.
+func TestTheServiceWorkerIsNeverKept(t *testing.T) {
+	rec := get(newMux(t), "/sw.js")
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "text/javascript; charset=utf-8" || rec.Header().Get("Cache-Control") != "no-cache" {
+		t.Errorf("/sw.js: %d %v", rec.Code, rec.Header())
+	}
+	if rec.Header().Get("Content-Security-Policy") == "" {
+		t.Error("/sw.js: no Content-Security-Policy")
 	}
 }
 

@@ -129,6 +129,7 @@ function gone(err: unknown) {
 }
 
 const groupPath = (id: string) => `/api/groups/${encodeURIComponent(id)}`;
+const remindersPath = (id: string, member: string) => `${groupPath(id)}/members/${encodeURIComponent(member)}/reminders`;
 const expensePath = (id: string, e: Expense) => `${groupPath(id)}/expenses/${encodeURIComponent(e.id)}`;
 
 export const api = {
@@ -151,6 +152,15 @@ export const api = {
   deletePayment: (id: string, p: Payment) =>
     call<void>("DELETE", `${groupPath(id)}/payments/${encodeURIComponent(p.id)}`, { repeatable: true }).catch(gone),
   balances: (id: string) => call<Balances>("GET", `${groupPath(id)}/balances`),
+  /** pushKey is the key the server signs reminders with. It's a 404 when
+   * the server sends none. */
+  pushKey: () => call<{ key: string }>("GET", "/api/push/key"),
+  /** remind has this browser remind member, through the push service the
+   * subscription names. Sending it again only updates it. */
+  remind: (id: string, member: string, subscription: PushSubscriptionJSON) =>
+    call<void>("PUT", remindersPath(id, member), { body: subscription, repeatable: true }),
+  stopReminding: (id: string, member: string, endpoint: string) =>
+    call<void>("DELETE", remindersPath(id, member), { body: { endpoint }, repeatable: true }),
 };
 
 /** stale reports whether a change or a delete was refused because someone
