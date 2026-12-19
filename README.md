@@ -117,6 +117,14 @@ $env:ERANOS_TEST_AMQP_URL = "amqp://eranos:eranos@127.0.0.1:5672/"
 go test ./...
 ```
 
+### On GitHub
+
+Each push to `main`, and each pull request, runs the checks in `.github/workflows/ci.yml`, in three jobs at once:
+
+- **Go:** `gofmt`, `go vet`, and every test with the race detector, against MySQL 8.4, Redis 8.12 and RabbitMQ 4.2, so none are skipped. Then `govulncheck`, for known vulnerabilities in the code Eranos calls.
+- **Web app:** its tests, the type check, and the build.
+- **Docker image:** builds it, starts everything with Compose, and tries it out. An expense sent twice under one key is saved once, the balances are right, and they still are after the API restarts. The worker must be taking jobs from RabbitMQ.
+
 ## Try it
 
 In PowerShell, with the server running:
@@ -222,6 +230,7 @@ Errors come back as `{"error": "..."}` in plain words. The status is 400 for a m
 - **Money stays exact in the browser too.** The app keeps amounts as sen in a `bigint`, reads them by the server's rules, and is tested against the server's own cases.
 - **Saving is safe to repeat.** Each form keeps one Idempotency-Key while its request stays the same, so a double tap, or a resend after an answer that never came, saves once. Change the request and it gets a new key, since the server refuses a key reused for another one.
 - **One set of tests for every store.** Any store must pass the same tests (`internal/store/storetest`), from names that differ only in case to fifty retries of one request arriving at once, and twenty changes to one expense. So a store that keeps the data in a database can't quietly behave differently from the one in memory.
+- **CI tests against the real services.** On GitHub, the tests run with MySQL, Redis and RabbitMQ beside them, the versions Compose runs, rather than skipping what needs them. They run with the race detector there too, which needs a C compiler that a Windows PC often lacks. The actions are pinned to commit hashes, so a tag moved to other code can't change what runs.
 - **Plain Go, no framework.** The standard library's router handles methods and path parameters. The domain (`internal/ledger`, `internal/money`) knows nothing about HTTP or storage, so it's tested on its own, including 2,000 randomly generated tabs.
 
 ## Layout
@@ -244,6 +253,7 @@ web/                The web app: React and TypeScript, built with Vite
 Dockerfile          The image: the app built with Node, and static binaries on distroless
 compose.yaml        The server, the worker, MySQL, Redis and RabbitMQ together, for Docker Compose
 docker/             MySQL's first-start script, which adds the test database
+.github/workflows/  CI: the tests, the app's build, and the image tried out
 ```
 
 ## Plan
@@ -253,5 +263,5 @@ docker/             MySQL's first-start script, which adds the test database
 3. A phone-first web app: open the link, see your balance, add an expense in a few taps, fix a mistake, and keep it on the home screen. **Done**, in React and TypeScript.
 4. Live updates over WebSockets, so an expense added on one phone shows on the others, with Redis pub/sub to pass the news between servers. **Done.**
 5. Reminders: a queue (RabbitMQ) and a worker that nudges anyone who has owed money for a week. **Done**, as phone notifications.
-6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test.
+6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test. **Under way**: GitHub Actions is done.
 7. Deploy.
