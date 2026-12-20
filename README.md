@@ -27,7 +27,7 @@ In a shared house, the rent, electricity, Wi-Fi and groceries get paid by whoeve
 - The app can be added to a phone's home screen. Added from a group's page, it opens that group
 - A JSON REST API, where a request sent again with the same `Idempotency-Key` is saved once, however many times it arrives
 - The tab is kept in MySQL, or, with no database, in memory, until the server stops
-- Metrics for Prometheus: requests by route, status and time, live connections, reminders, jobs on the queue, and MySQL's connections. Compose runs Prometheus to collect them
+- Metrics for Prometheus: requests by route, status and time, live connections, reminders, jobs on the queue, and MySQL's connections. Compose runs Prometheus to collect them, and Grafana with a dashboard of them
 
 ## How the money works
 
@@ -80,13 +80,18 @@ The code is in [`internal/remind`](internal/remind), [`internal/queue`](internal
 
 ## How it's monitored
 
-The code is in [`internal/metrics`](internal/metrics/metrics.go), with each package's own metrics beside its code, and Prometheus's settings are in [`docker/prometheus.yml`](docker/prometheus.yml):
+The code is in [`internal/metrics`](internal/metrics/metrics.go), with each package's own metrics beside its code. Prometheus's settings are in [`docker/prometheus.yml`](docker/prometheus.yml), and Grafana's, with its dashboard, in [`docker/grafana`](docker/grafana):
+
+![The Grafana dashboard during a few minutes of made-up traffic: about 60 requests a second, no server errors, 95% answered within 10 ms, the requests by route, and five browsers watching live](docs/screenshots/dashboard.png)
 
 - **The metrics have an address of their own.** With `ERANOS_METRICS_ADDR` set, the server and the worker serve `/metrics` there, apart from the app, so putting the app online doesn't put its metrics online. Under Compose they're served on Compose's own network only, and Prometheus collects them every 15 seconds, with how many reminders wait on each RabbitMQ queue, and how many workers take from it.
 - **No metric names a group or a person.** Requests are counted and timed by their route pattern, as the logs record them. So a group's ID never shows in the metrics, and the number of series stays the same however many groups there are. CI checks that the API's metrics hold neither the ID of the group it made nor that of anyone in it.
 - **What's counted.** Requests by route and status, and how long they took. Browsers watching live, news passed on or lost, and the times every page was told to read again. MySQL's connections, and waits for one. Checks for who is due a reminder, reminders queued, and what push services said of each. Jobs by what became of them, how long they took, and whether the worker is taking jobs at all. With Go's own: memory, goroutines and garbage collection.
 - **Counts start at 0.** A count of failures that only appeared with the first failure couldn't be graphed, or alerted on, before it. So every result is there from the start, at 0. Counts by route and status can't all be listed in advance, so Compose has Prometheus put a 0 where the Go client says each began. Without it, `rate()` would miss a route's first requests.
 - **A WebSocket is counted, not timed.** It stays open as long as its page, so its time would swamp the requests'.
+- **The dashboard is kept in the repo.** Grafana loads its data source and the dashboard from files as it starts, and they can't be changed in Grafana, so what's in the repo is what's shown. It opens on the dashboard, without signing in, for anyone on this computer: a row of headline numbers, then requests, live updates, reminders, MySQL and Go. CI runs every query on it through Grafana.
+- **Colours keep their meaning.** Each outcome has its own colour on every chart, whatever else is shown: blue for what went through, yellow for what's tried again, red only for what failed. The colours were checked to stay apart for colour-blind readers, on Grafana's dark background.
+- **Grafana doesn't call home.** Usage reports, checks for new versions, its news feed, avatars and plugin downloads are all turned off.
 
 ## Tech stack
 
@@ -95,7 +100,7 @@ The code is in [`internal/metrics`](internal/metrics/metrics.go), with each pack
 - Redis 8.12 pub/sub, carrying live news between servers, and WebSockets (`coder/websocket`)
 - RabbitMQ 4.2, for the reminders' queue, with a retry queue and a failed queue
 - Web Push written without a library: encryption (RFC 8291) and VAPID signing (RFC 8292)
-- Prometheus 3.17, collecting metrics made with its official Go client (`client_golang`)
+- Prometheus 3.17, collecting metrics made with its official Go client (`client_golang`), and Grafana 13.4 for the dashboard
 - React 19 and TypeScript, built with Vite, with TanStack Query
 - Go's own testing package for the server, and Vitest with Testing Library for the app
 - Docker: an image of about 42 MB on distroless, and Docker Compose to run everything with one command
@@ -107,7 +112,7 @@ The code is in [`internal/metrics`](internal/metrics/metrics.go), with each pack
 
 You need only Docker (`winget install Docker.DockerDesktop` on Windows).
 
-1. Get the code, and start the server, the worker, MySQL 8.4, Redis 8.12, RabbitMQ 4.2 and Prometheus 3.17 together:
+1. Get the code, and start the server, the worker, MySQL 8.4, Redis 8.12, RabbitMQ 4.2, Prometheus 3.17 and Grafana 13.4 together:
 
    ```bash
    git clone https://github.com/Silentt9879/eranos.git
@@ -116,10 +121,11 @@ You need only Docker (`winget install Docker.DockerDesktop` on Windows).
    ```
 
 2. Open http://127.0.0.1:8080 and start a group. To be someone else in it, open its link in another browser, or in a private window.
+3. Open http://127.0.0.1:3000 for the dashboard.
 
 `docker compose down` stops it all and keeps the data, and `docker compose down -v` deletes the data too.
 
-Everything listens only on this computer: MySQL at 127.0.0.1:3306, Redis at 127.0.0.1:6379, RabbitMQ at 127.0.0.1:5672, with its management page at http://127.0.0.1:15672, and Prometheus at http://127.0.0.1:9090. There, `sum by (route) (rate(eranos_http_requests_total[5m]))` gives the requests a second on each route. The passwords of MySQL and RabbitMQ are `eranos`, for local use. To choose others, set `ERANOS_DB_PASSWORD` and `ERANOS_MQ_PASSWORD` in a `.env` file beside `compose.yaml` before the first start. Set `ERANOS_PUSH_CONTACT` there too (see below).
+Everything listens only on this computer: MySQL at 127.0.0.1:3306, Redis at 127.0.0.1:6379, RabbitMQ at 127.0.0.1:5672, with its management page at http://127.0.0.1:15672, Prometheus at http://127.0.0.1:9090, and Grafana at http://127.0.0.1:3000. In Prometheus, `sum by (route) (rate(eranos_http_requests_total[5m]))` gives the requests a second on each route. The passwords of MySQL, RabbitMQ and Grafana's `admin` are `eranos`, for local use. To choose others, set `ERANOS_DB_PASSWORD`, `ERANOS_MQ_PASSWORD` and `ERANOS_GRAFANA_PASSWORD` in a `.env` file beside `compose.yaml` before the first start. Set `ERANOS_PUSH_CONTACT` there too (see below).
 
 ### Without Docker
 
@@ -290,7 +296,7 @@ On GitHub, each push to `main`, and each pull request, runs [`ci.yml`](.github/w
 
 - **Go:** `gofmt`, `go vet`, and every test with the race detector, against MySQL 8.4, Redis 8.12 and RabbitMQ 4.2, so none are skipped. Then `govulncheck`, for known vulnerabilities in the code Eranos calls.
 - **Web app:** its tests, the type check, and the build.
-- **Docker image:** builds it, starts everything with Compose, and tries it out. An expense sent twice under one key is saved once, the balances are right, and they still are after the API restarts. The worker must be taking jobs from RabbitMQ. Prometheus must be collecting from the API, the worker and RabbitMQ, and the API's metrics must count the requests by route, with no ID in them.
+- **Docker image:** builds it, starts everything with Compose, and tries it out. An expense sent twice under one key is saved once, the balances are right, and they still are after the API restarts. The worker must be taking jobs from RabbitMQ. Prometheus must be collecting from the API, the worker and RabbitMQ, and the API's metrics must count the requests by route, with no ID in them. Grafana must have the dashboard, and every query on it must run.
 
 ## Where to look
 
@@ -306,7 +312,7 @@ On GitHub, each push to `main`, and each pull request, runs [`ci.yml`](.github/w
 - [`internal/metrics`](internal/metrics/metrics.go): serving the metrics, with Go's, the process's and MySQL's; each package's own are in its `metrics.go`
 - [`cmd/eranos`](cmd/eranos/main.go) and [`cmd/eranos-worker`](cmd/eranos-worker/main.go): the server and the worker, and their settings
 - [`web/src`](web/src): the app, in React and TypeScript: [`GroupPage.tsx`](web/src/GroupPage.tsx), [`AddExpense.tsx`](web/src/AddExpense.tsx), [`live.ts`](web/src/live.ts) and [`reminders.tsx`](web/src/reminders.tsx), with [`money.ts`](web/src/money.ts) keeping amounts exact
-- [`Dockerfile`](Dockerfile) and [`compose.yaml`](compose.yaml): the image, and everything together for Docker Compose, with what Prometheus collects in [`docker/prometheus.yml`](docker/prometheus.yml)
+- [`Dockerfile`](Dockerfile) and [`compose.yaml`](compose.yaml): the image, and everything together for Docker Compose, with what Prometheus collects in [`docker/prometheus.yml`](docker/prometheus.yml), and Grafana's dashboard in [`docker/grafana/dashboards/eranos.json`](docker/grafana/dashboards/eranos.json)
 - [`.github/workflows/ci.yml`](.github/workflows/ci.yml): the checks on each push to `main`, and each pull request
 
 ## Plan
@@ -316,5 +322,5 @@ On GitHub, each push to `main`, and each pull request, runs [`ci.yml`](.github/w
 3. A phone-first web app: open the link, see your balance, add an expense in a few taps, fix a mistake, and keep it on the home screen. **Done**, in React and TypeScript.
 4. Live updates over WebSockets, so an expense added on one phone shows on the others, with Redis pub/sub to pass the news between servers. **Done.**
 5. Reminders: a queue (RabbitMQ) and a worker that nudges anyone who has owed money for a week. **Done**, as phone notifications.
-6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test. **Under way**: GitHub Actions and the Prometheus metrics are done.
+6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test. **Under way**: GitHub Actions, the Prometheus metrics and the Grafana dashboard are done.
 7. Deploy.

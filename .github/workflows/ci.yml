@@ -205,6 +205,20 @@ jobs:
           }
           for _ in $(seq 60); do scraped && break; sleep 1; done
           scraped
+
+          # Grafana shows its dashboard without signing in, and every query
+          # on it runs, through Grafana, without an error.
+          grafana=http://127.0.0.1:3000
+          curl -fsS "$grafana/api/dashboards/uid/eranos" > dashboard.json
+          jq -e '.meta.provisioned and (.dashboard.panels | length) > 0' dashboard.json >/dev/null
+          mapfile -t queries < <(jq -c '.dashboard.panels[].targets[]? | {refId: "A", datasource, expr, range, instant}' dashboard.json)
+          test "${#queries[@]}" -gt 0
+          for q in "${queries[@]}"; do
+            curl -fsS -X POST "$grafana/api/ds/query" -H "Content-Type: application/json" \
+              -d "{\"from\": \"now-15m\", \"to\": \"now\", \"queries\": [$q]}" |
+              jq -e '.results.A.status == 200 and (.results.A.error | not)' >/dev/null ||
+              { echo "::error::A query on the dashboard failed: $q"; exit 1; }
+          done
       - name: Show what went wrong
         if: failure()
         run: |

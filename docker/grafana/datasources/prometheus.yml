@@ -1,0 +1,18 @@
+# Grafana's one data source under Compose: Prometheus, over Compose's own
+# network. The dashboard finds it by its uid.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      # How often Prometheus collects, as in docker/prometheus.yml, so that
+      # $__rate_interval always spans enough samples.
+      timeInterval: 15s
+      httpMethod: POST
+      prometheusType: Prometheus

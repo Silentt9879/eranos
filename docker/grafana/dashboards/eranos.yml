@@ -1,0 +1,11 @@
+# Grafana loads the dashboards in this folder (eranos.json) as it starts.
+# They can't be changed or deleted in Grafana: change the JSON here.
+apiVersion: 1
+
+providers:
+  - name: eranos
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/provisioning/dashboards

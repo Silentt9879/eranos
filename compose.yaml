@@ -4,15 +4,17 @@
 #
 # The API is at http://127.0.0.1:8080, MySQL at 127.0.0.1:3306, Redis at
 # 127.0.0.1:6379, RabbitMQ at 127.0.0.1:5672, with its management page at
-# http://127.0.0.1:15672, and Prometheus, which collects the metrics, at
-# http://127.0.0.1:9090. They listen only on this computer. The data is
-# kept in the mysql-data, rabbitmq-data and prometheus-data volumes until
-# "docker compose down -v".
+# http://127.0.0.1:15672, Prometheus, which collects the metrics, at
+# http://127.0.0.1:9090, and Grafana, with a dashboard of them, at
+# http://127.0.0.1:3000. They listen only on this computer. The data is
+# kept in the mysql-data, rabbitmq-data, prometheus-data and grafana-data
+# volumes until "docker compose down -v".
 #
 # The passwords are for local use. To choose others, set
-# ERANOS_DB_PASSWORD and ERANOS_MQ_PASSWORD, in a .env file beside this
-# one, say. They only take effect when MySQL and RabbitMQ first set up
-# their data, so run "down -v" after changing them.
+# ERANOS_DB_PASSWORD, ERANOS_MQ_PASSWORD and ERANOS_GRAFANA_PASSWORD, in a
+# .env file beside this one, say. They only take effect when MySQL,
+# RabbitMQ and Grafana first set up their data, so run "down -v" after
+# changing them.
 #
 # Set ERANOS_PUSH_CONTACT there too, to a mailto: or https: URL at which
 # the push services can reach you: Apple's refuses reminders without one.
@@ -150,7 +152,43 @@ services:
     # Let Prometheus finish writing its data out, as with MySQL.
     stop_grace_period: 30s
 
+  grafana:
+    image: grafana/grafana:13.4.0
+    environment:
+      # Anyone on this computer sees the dashboard without signing in. To
+      # change it, sign in as admin.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${ERANOS_GRAFANA_PASSWORD:-eranos}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/eranos.json
+      # Grafana calls home unless told not to: usage reports, checks for
+      # new versions, news, avatars and plugins to install.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      # A header browsers no longer use, which Grafana warns of on start.
+      GF_SECURITY_X_XSS_PROTECTION: "false"
+    volumes:
+      - ./docker/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./docker/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    restart: unless-stopped
+
 volumes:
   mysql-data:
   rabbitmq-data:
   prometheus-data:
+  grafana-data:
