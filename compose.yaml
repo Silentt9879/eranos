@@ -18,6 +18,8 @@
 #
 # Set ERANOS_PUSH_CONTACT there too, to a mailto: or https: URL at which
 # the push services can reach you: Apple's refuses reminders without one.
+#
+# The load test, k6, runs only when asked for: docker compose run --rm k6
 
 name: eranos
 
@@ -186,6 +188,22 @@ services:
       timeout: 5s
       retries: 60
     restart: unless-stopped
+
+  # The load test, run only when asked for, against the API here:
+  #   docker compose run --rm k6
+  # loadtest/eranos.js says what it does, and its settings, such as
+  #   docker compose run --rm -e PHONES=1000 k6
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: ["load"]
+    command: ["run", "/loadtest/eranos.js"]
+    environment:
+      BASE_URL: http://api:8080
+    volumes:
+      - ./loadtest:/loadtest:ro
+    depends_on:
+      api:
+        condition: service_started
 
 volumes:
   mysql-data:

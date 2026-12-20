@@ -28,6 +28,7 @@ In a shared house, the rent, electricity, Wi-Fi and groceries get paid by whoeve
 - A JSON REST API, where a request sent again with the same `Idempotency-Key` is saved once, however many times it arrives
 - The tab is kept in MySQL, or, with no database, in memory, until the server stops
 - Metrics for Prometheus: requests by route, status and time, live connections, reminders, jobs on the queue, and MySQL's connections. Compose runs Prometheus to collect them, and Grafana with a dashboard of them
+- A load test, for k6, in which each virtual user is a phone with a group's page open. On one desktop, 300 phones had 95% of their requests answered within 8 ms, and the limit was about 2,500 requests a second
 
 ## How the money works
 
@@ -93,6 +94,20 @@ The code is in [`internal/metrics`](internal/metrics/metrics.go), with each pack
 - **Colours keep their meaning.** Each outcome has its own colour on every chart, whatever else is shown: blue for what went through, yellow for what's tried again, red only for what failed. The colours were checked to stay apart for colour-blind readers, on Grafana's dark background.
 - **Grafana doesn't call home.** Usage reports, checks for new versions, its news feed, avatars and plugin downloads are all turned off.
 
+## How it holds up under load
+
+The load test is [`loadtest/eranos.js`](loadtest/eranos.js), for [k6](https://grafana.com/docs/k6/). Each virtual user is a phone with a group's page open, doing what the app does. It reads the group, its expenses, its payments and the balances, and keeps the group's WebSocket open. Every few seconds it adds an expense, records a payment, changes one, or just looks. After its own save it reads the page again, and so does every phone on the group once the news reaches it. Three phones share each group, and after 30 to 90 seconds a phone closes the page and opens it again.
+
+The test fails if more than 1% of requests fail, or a WebSocket drops. It also fails unless 95% of reads are answered within 200 ms, 95% of saves within 500 ms, and the news of 95% of changes reaches the phones within a second. It was run on one desktop, a 6-core Ryzen 5 5500, with everything in Docker Desktop's VM (12 logical processors, 8 GB), k6 included:
+
+- **300 phones, each acting every 5 to 15 seconds** (the default): passed. During the 3 minutes at 300, the server answered about 170 requests a second. 95% of reads were answered within 6 ms and 95% of saves within 17 ms, and the news of 95% of changes reached the phones within 17 ms, through Redis. None of the 42,707 requests failed, and no WebSocket dropped. The server used under a third of one processor, and 80 MB.
+- **Finding the limit: up to 2,400 phones, each acting every 1 to 3 seconds**, added over 8 minutes. The server answered at most about 2,500 requests a second. Up to about 1,100 phones (2,100 requests a second), 95% of reads were answered within 100 ms. Past that, requests queued: all 20 of the server's MySQL connections were in use, with requests waiting for one, and the containers were using 9 to 10 of the 12 logical processors. By 1,400 phones, 95% of reads took up to a second, and by 2,400, up to 5 seconds.
+- **Past the limit, it slowed down, but stayed correct.** There were no server errors, no news lost and no WebSocket dropped, and every expense and payment sent was saved once: 60,661 and 11,984 of them. The server allows itself 10 seconds to answer, and 3 requests of 1,047,177 waited longer, so they got no answer. Five saves were cut off too, but k6's HTTP client, which is Go's, sent each again under the same `Idempotency-Key`, and got back what the first had saved. As the phones left, it recovered: with 246 left, 95% of reads were answered within 20 ms again.
+
+![Grafana during the run to 2,400 phones: requests a second rise to about 2,500 and level off, while the time to answer, flat near 0 until then, climbs to about 5 seconds for 95% of requests; both fall back as the phones leave](docs/screenshots/load-test.png)
+
+The times at 300 phones are k6's, as the phones saw them. Those in the run to 2,400 are the server's own, from Prometheus. [Tests](#tests) says how to run it.
+
 ## Tech stack
 
 - Go 1.27, with the standard library's router and no web framework
@@ -103,6 +118,7 @@ The code is in [`internal/metrics`](internal/metrics/metrics.go), with each pack
 - Prometheus 3.17, collecting metrics made with its official Go client (`client_golang`), and Grafana 13.4 for the dashboard
 - React 19 and TypeScript, built with Vite, with TanStack Query
 - Go's own testing package for the server, and Vitest with Testing Library for the app
+- k6 2.4 for the load test, with its WebSockets
 - Docker: an image of about 42 MB on distroless, and Docker Compose to run everything with one command
 - GitHub Actions runs the formatting check, `go vet`, the tests with the race detector, `govulncheck`, the app's tests and build, and tries out the image, on every push to `main` and every pull request
 
@@ -292,6 +308,15 @@ go test ./...
 
 The store's tests leave their data in `eranos_test`, a database Compose keeps for them. The Redis tests use a channel of their own, and the queue's tests make queues of their own, and delete them.
 
+The [load test](#how-it-holds-up-under-load) runs k6 under Compose, against the server there, while Compose is up:
+
+```bash
+docker compose run --rm k6                      # 300 phones, for about 6 minutes
+docker compose run --rm -e PHONES=1000 k6       # its settings are at the top of loadtest/eranos.js
+```
+
+It saves its groups, expenses and payments in the server's database, as the app would. To run it against a server started without Docker, install k6 (`winget install GrafanaLabs.k6`) and run `k6 run loadtest/eranos.js`.
+
 On GitHub, each push to `main`, and each pull request, runs [`ci.yml`](.github/workflows/ci.yml), in three jobs at once:
 
 - **Go:** `gofmt`, `go vet`, and every test with the race detector, against MySQL 8.4, Redis 8.12 and RabbitMQ 4.2, so none are skipped. Then `govulncheck`, for known vulnerabilities in the code Eranos calls.
@@ -314,6 +339,7 @@ On GitHub, each push to `main`, and each pull request, runs [`ci.yml`](.github/w
 - [`web/src`](web/src): the app, in React and TypeScript: [`GroupPage.tsx`](web/src/GroupPage.tsx), [`AddExpense.tsx`](web/src/AddExpense.tsx), [`live.ts`](web/src/live.ts) and [`reminders.tsx`](web/src/reminders.tsx), with [`money.ts`](web/src/money.ts) keeping amounts exact
 - [`Dockerfile`](Dockerfile) and [`compose.yaml`](compose.yaml): the image, and everything together for Docker Compose, with what Prometheus collects in [`docker/prometheus.yml`](docker/prometheus.yml), and Grafana's dashboard in [`docker/grafana/dashboards/eranos.json`](docker/grafana/dashboards/eranos.json)
 - [`.github/workflows/ci.yml`](.github/workflows/ci.yml): the checks on each push to `main`, and each pull request
+- [`loadtest/eranos.js`](loadtest/eranos.js): the load test, phones doing what the app does
 
 ## Plan
 
@@ -322,5 +348,5 @@ On GitHub, each push to `main`, and each pull request, runs [`ci.yml`](.github/w
 3. A phone-first web app: open the link, see your balance, add an expense in a few taps, fix a mistake, and keep it on the home screen. **Done**, in React and TypeScript.
 4. Live updates over WebSockets, so an expense added on one phone shows on the others, with Redis pub/sub to pass the news between servers. **Done.**
 5. Reminders: a queue (RabbitMQ) and a worker that nudges anyone who has owed money for a week. **Done**, as phone notifications.
-6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test. **Under way**: GitHub Actions, the Prometheus metrics and the Grafana dashboard are done.
+6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test. **Done.**
 7. Deploy.
