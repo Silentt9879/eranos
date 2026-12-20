@@ -19,6 +19,7 @@ In a shared house, the rent, electricity, Wi-Fi and groceries get paid by whoeve
 ## Features
 
 - Start a group with its name and who's in it, and send its link to the others. There are no accounts: the group's ID is a 128-bit random secret, so the link is the key. The first time a link is opened on a phone, the app asks who you are, and remembers
+- Just looking? **Try an example house**, on the home page, opens a house of three with a month of bills, as Jay: the house in the screenshots. It's a group like any other, so anything in it can be changed
 - Add an expense in a few taps: the amount, what it was for, and **Save**. It's split equally unless you choose otherwise: by shares (rent by room size, say 2:1:1), or by exact amounts
 - Your balance and everyone else's, with suggested payments that bring everyone to zero, and an **I've paid** button to record one
 - Tap an expense to change or delete it, or a payment to delete it. If someone else changed that expense while you had it open, your change is refused rather than saved over theirs, and the app shows you theirs

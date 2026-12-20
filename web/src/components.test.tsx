@@ -355,6 +355,40 @@ describe("starting a group", () => {
   });
 });
 
+describe("trying an example house", () => {
+  it("makes the house, and opens it as Jay, on the group itself", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation(async (path: string) =>
+      answer(201, path === "/api/groups" ? { ...group, id: "EX", name: "Example house" } : {}),
+    );
+    wrap(<Home />);
+
+    await user.click(screen.getByRole("button", { name: "Try an example house" }));
+
+    await waitFor(() => expect(window.location.pathname).toBe("/g/EX"));
+    expect(posts()).toHaveLength(6);
+    expect(whoAmI("EX")).toBe("JAY");
+    expect(savedGroups()[0]).toEqual({ id: "EX", name: "Example house", me: "JAY" });
+    // Not as a group just started, which opens on its link to send.
+    expect(window.history.state).toBeNull();
+  });
+
+  it("says so when the server can't be reached, and stays put", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    wrap(<Home />);
+
+    await user.click(screen.getByRole("button", { name: "Try an example house" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't reach Eranos. Check your connection, then try again.",
+    );
+    expect(window.location.pathname).toBe("/");
+    expect(savedGroups()).toEqual([]);
+    expect(screen.getByRole("button", { name: "Try an example house" })).toHaveProperty("disabled", false);
+  });
+});
+
 describe("fixing a mistake", () => {
   it("opens an equal split as one, and sends the change with the version it was read at", async () => {
     const user = userEvent.setup();

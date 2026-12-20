@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { api } from "./api";
+import { makeExample } from "./example";
 import { Link, navigate } from "./router";
 import { remember, savedGroups } from "./storage";
 import { Problem } from "./ui";
@@ -28,8 +29,30 @@ export function Home() {
           </ul>
         </section>
       )}
+      <Example />
       <NewGroup />
     </main>
+  );
+}
+
+/** Example opens an example house, for anyone just looking around. */
+function Example() {
+  const open = useMutation({
+    mutationFn: () => makeExample(),
+    onSuccess: ({ group, me }) => {
+      remember(group.id, group.name, me);
+      navigate(`/g/${group.id}`);
+    },
+  });
+  return (
+    <section aria-labelledby="look" className="card pad">
+      <h2 id="look">Just looking?</h2>
+      <p>Open an example house of three, with a month of bills, as Jay. It's a group of your own, so change anything.</p>
+      <Problem error={open.error} />
+      <button type="button" className="secondary" disabled={open.isPending} onClick={() => open.mutate()}>
+        {open.isPending ? "Opening it…" : "Try an example house"}
+      </button>
+    </section>
   );
 }
 
