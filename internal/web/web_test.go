@@ -37,7 +37,7 @@ func get(mux *http.ServeMux, path string) *httptest.ResponseRecorder {
 }
 
 // The home page and every group's page are the app's one page, which the
-// browser checks for a new version each time.
+// browser checks for a new version each time, and no proxy may change.
 func TestPagesAreTheApp(t *testing.T) {
 	mux := newMux(t)
 	for _, path := range []string{"/", "/g/7KQ2M4ZB5XWJ3N8RFT6HPVDCYA", "/index.html"} {
@@ -48,7 +48,7 @@ func TestPagesAreTheApp(t *testing.T) {
 		if got := rec.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
 			t.Errorf("%s: Content-Type %q", path, got)
 		}
-		if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
+		if got := rec.Header().Get("Cache-Control"); got != "no-cache, no-transform" {
 			t.Errorf("%s: Cache-Control %q", path, got)
 		}
 	}

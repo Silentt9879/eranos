@@ -31,9 +31,12 @@ func Register(mux *http.ServeMux, app fs.FS, origins []string) error {
 	}
 	f := files{app, sockets(origins)}
 	// The page names the assets of the build it came with, so the browser
-	// must check for a new one every time.
+	// must check for a new one every time. And a proxy in front must pass it
+	// on as it is: Cloudflare, say, would add its Web Analytics script, which
+	// the policy blocks, and which would tell Cloudflare the page's address,
+	// with the group's secret ID in it.
 	page := func(w http.ResponseWriter, r *http.Request) {
-		f.serve(w, r, "index.html", "no-cache")
+		f.serve(w, r, "index.html", "no-cache, no-transform")
 	}
 	mux.HandleFunc("GET /{$}", page)
 	mux.HandleFunc("GET /g/{group}", page)
