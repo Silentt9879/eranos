@@ -8,7 +8,7 @@ In ancient Athens, an *eranos* (ἔρανος) was a meal where everyone paid th
 
 In a shared house, the rent, electricity, Wi-Fi and groceries get paid by whoever is home with a card. Who paid what lives in a WhatsApp group and in people's heads, nobody is quite sure what they owe, and settling up means someone sitting down with a spreadsheet. Eranos keeps one tab per house, made for phones: open the link, see what you owe, and add an expense in a few taps.
 
-**Not online yet**: putting it online is the last step of the [plan](#plan). To try it, [run it locally](#running-it-locally) with one command.
+**Live demo: [eranos-production.up.railway.app](https://eranos-production.up.railway.app)**. Tap **Try an example house** to look around as Jay, or start a group and open its link on a second phone, to see an expense reach it. It's on a free plan that sleeps when nobody is using it, so the first page can be slow to load, and it keeps everything in memory, so it forgets every group when it sleeps. Reminders, MySQL, Redis, RabbitMQ and the monitoring are in the [full setup](#running-it-locally), which runs with one command.
 
 ## Screenshots
 
@@ -53,7 +53,7 @@ The rules live in [`internal/money/money.go`](internal/money/money.go) and [`int
 ## How it keeps a group private
 
 - **The link is the key.** It's simple enough for a group of housemates, but the group's ID is a secret. So logs and metrics record the route pattern (`/api/groups/{group}`), never the path.
-- **The app and the API share one server.** So there's one address and no CORS. Every page is sent with a Content-Security-Policy that lets it load and talk to nothing but that server, and with `Referrer-Policy: no-referrer`, so the browser never passes a group's link on to another site. The policy's `'self'` should take in a WebSocket to the same server, but Safari hasn't always agreed, so the policy also names the server's own host for WebSockets.
+- **The app and the API share one server.** So there's one address and no CORS. Every page is sent with a Content-Security-Policy that lets it load and talk to nothing but that server, and with `Referrer-Policy: no-referrer`, so the browser never passes a group's link on to another site. The policy's `'self'` should take in a WebSocket to the same server, but Safari hasn't always agreed, so the policy also names the server's own host for WebSockets. Behind a proxy with a domain of its own, the server is asked for by its host's name, not the page's: `ERANOS_ORIGINS` names the page's, for the policy and for live updates.
 - **Push services see nothing of the tab.** Each reminder is encrypted for the browser (RFC 8291, checked against the RFC's own example), and signed with the server's key (VAPID, RFC 8292), which the database keeps for every server and worker. The push service sees only a hash, to replace an older reminder still waiting.
 - **Push goes only to push services.** Anyone with a group's link can name a browser's endpoint, so reminders go only to the push services of Chrome, Firefox, Edge and Safari, over https, following no redirects. A made-up endpoint can't aim the worker at anything else.
 
@@ -109,6 +109,14 @@ The test fails if more than 1% of requests fail, or a WebSocket drops. It also f
 
 The times at 300 phones are k6's, as the phones saw them. Those in the run to 2,400 are the server's own, from Prometheus. [Tests](#tests) says how to run it.
 
+## How it's online
+
+The [live demo](https://eranos-production.up.railway.app) is the same Docker image, alone, on [Railway](https://railway.com)'s free plan, which needs no card. Railway builds it from the repo's Dockerfile.
+
+- **Just the server.** There's no MySQL, Redis or RabbitMQ beside it, so it keeps the groups in memory, sends no reminders, and serves no metrics. Live updates work, as there's only the one server to pass the news to its browsers. The rest is in the [full setup](#running-it-locally).
+- **It sleeps.** On the free plan, a service sleeps 5 to 10 minutes after it last sent anything, and wakes on the next request, so the first page after that can take a while. Sleeping, or a new version going out, forgets every group: **Try an example house** makes one again in a moment.
+- **A domain of its own needs a proxy.** Railway's free plan gives a service only an address under `up.railway.app`. [`deploy/cloudflare-worker.js`](deploy/cloudflare-worker.js) is a Cloudflare Worker, also free, that answers for a domain of its own and passes each request on to Railway, WebSockets included. Railway, and so the server, then see each request come for Railway's address, not the page's. So `ERANOS_ORIGINS` names the page's: without it, the server would refuse the page's live updates, as coming from another site.
+
 ## Tech stack
 
 - Go 1.27, with the standard library's router and no web framework
@@ -121,6 +129,7 @@ The times at 300 phones are k6's, as the phones saw them. Those in the run to 2,
 - Go's own testing package for the server, and Vitest with Testing Library for the app
 - k6 2.4 for the load test, with its WebSockets
 - Docker: an image of about 42 MB on distroless, and Docker Compose to run everything with one command
+- Railway's free plan for the live demo, and a Cloudflare Worker to give it a domain of its own
 - GitHub Actions runs the formatting check, `go vet`, the tests with the race detector, `govulncheck`, the app's tests and build, and tries out the image, on every push to `main` and every pull request
 
 ## Running it locally
@@ -175,6 +184,7 @@ The server and the worker take their settings from environment variables:
 | --- | --- | --- |
 | `ERANOS_MYSQL_DSN` | Both | Keeps the tab in this MySQL database, such as `eranos:secret@tcp(127.0.0.1:3306)/eranos`, instead of in memory. The database must exist (`CREATE DATABASE eranos`), and the server creates its tables, and updates them when a new version needs it |
 | `ERANOS_METRICS_ADDR` | Both | Serves metrics for Prometheus at this address, on `/metrics`, such as `127.0.0.1:2112`. Give the worker another, such as `127.0.0.1:2113`, on the same computer. Without it, there are none |
+| `ERANOS_ORIGINS` | Server | The app's other addresses, separated by commas, such as `https://eranos.example`: a domain of its own, through a proxy in front of its host. Its pages there may then watch a group live, which pages from any other site may not |
 | `ERANOS_REDIS_URL` | Server | Passes live news to the other servers through this Redis, such as `redis://127.0.0.1:6379/0`. Without it, the news stays in the one server |
 | `ERANOS_REMINDERS` | Server | `true` when a worker sends reminders, so that the app offers them. It needs MySQL |
 | `ERANOS_WEB_DIR` | Server | Serves the built web app from this folder |
@@ -282,7 +292,7 @@ An expense's `split` is optional; without one it's shared equally by everyone. O
 
 An expense has a `version`: 1 when it's added, and one more with each change. To change or delete it, send the version you read in an `If-Match` header, as its ETag: `If-Match: "1"`. If someone has changed it since, the answer is 412 and nothing is saved. A change answers with the expense and its new `ETag`, and sent again after it went through, it gets the same answer rather than a 412. A delete answers 204, with no body. Deleted expenses and payments drop out of the lists and the balances. A payment is never changed, so deleting one needs no version: if it was wrong, delete it and record the right one.
 
-The live WebSocket sends `{"type": "changed"}` each time something in the group is saved, and nothing else: to see what changed, read the group again. Read it again each time the connection opens, too, for anything missed while it was closed. Several changes close together may come as one message. The server pings every 30 seconds, and when it stops, it closes the connection with 1001 (going away): connect again, to another server if there is one. From a browser, it accepts a connection only for a page of its own, as the `Origin` header says.
+The live WebSocket sends `{"type": "changed"}` each time something in the group is saved, and nothing else: to see what changed, read the group again. Read it again each time the connection opens, too, for anything missed while it was closed. Several changes close together may come as one message. The server pings every 30 seconds, and when it stops, it closes the connection with 1001 (going away): connect again, to another server if there is one. From a browser, it accepts a connection only for a page of its own, or at one of its other addresses (`ERANOS_ORIGINS`), as the `Origin` header says.
 
 To have a browser remind someone, subscribe it with its push service, using the server's key as the `applicationServerKey`, and `PUT` what `PushSubscription.toJSON()` gives. Sending it again only updates it. Each person can have up to 10 browsers: an eleventh replaces the one added longest ago. The endpoint must be on the push service of Chrome, Firefox, Edge or Safari. When the server sends no reminders, these three answer 404.
 
@@ -341,6 +351,7 @@ On GitHub, each push to `main`, and each pull request, runs [`ci.yml`](.github/w
 - [`Dockerfile`](Dockerfile) and [`compose.yaml`](compose.yaml): the image, and everything together for Docker Compose, with what Prometheus collects in [`docker/prometheus.yml`](docker/prometheus.yml), and Grafana's dashboard in [`docker/grafana/dashboards/eranos.json`](docker/grafana/dashboards/eranos.json)
 - [`.github/workflows/ci.yml`](.github/workflows/ci.yml): the checks on each push to `main`, and each pull request
 - [`loadtest/eranos.js`](loadtest/eranos.js): the load test, phones doing what the app does
+- [`deploy/cloudflare-worker.js`](deploy/cloudflare-worker.js): a Cloudflare Worker to give the live demo a domain of its own, in front of Railway
 
 ## Plan
 
@@ -350,4 +361,4 @@ On GitHub, each push to `main`, and each pull request, runs [`ci.yml`](.github/w
 4. Live updates over WebSockets, so an expense added on one phone shows on the others, with Redis pub/sub to pass the news between servers. **Done.**
 5. Reminders: a queue (RabbitMQ) and a worker that nudges anyone who has owed money for a week. **Done**, as phone notifications.
 6. GitHub Actions for tests and builds, Prometheus metrics with a Grafana dashboard, and a load test. **Done.**
-7. Deploy.
+7. Deploy. **Done**, as a demo on Railway's free plan: see [How it's online](#how-its-online).

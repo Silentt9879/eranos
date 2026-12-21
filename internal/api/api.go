@@ -50,6 +50,7 @@ type server struct {
 	metrics   *Metrics
 	now       func() time.Time
 	reminders bool
+	origins   []string
 
 	keyMu sync.Mutex
 	key   string // the public key for push services, once read
@@ -65,6 +66,10 @@ type Options struct {
 	Reminders bool
 	// Metrics count the requests. Nil counts nothing.
 	Metrics *Metrics
+	// Origins are the app's other addresses, as web.ParseOrigins gives
+	// them: a domain of its own, say, in front of its host's. Pages from
+	// them may watch a group live, as pages from the server's own may.
+	Origins []string
 }
 
 // New returns the server's handler. Each change saved to a group is passed
@@ -72,11 +77,11 @@ type Options struct {
 func New(s store.Store, hub *live.Hub, log *slog.Logger, opt Options) (http.Handler, error) {
 	srv := &server{
 		store: live.Publishing(s, hub, log), hub: hub, log: log, metrics: opt.Metrics,
-		now: time.Now, reminders: opt.Reminders,
+		now: time.Now, reminders: opt.Reminders, origins: opt.Origins,
 	}
 	mux := http.NewServeMux()
 	if opt.App != nil {
-		if err := web.Register(mux, opt.App); err != nil {
+		if err := web.Register(mux, opt.App, opt.Origins); err != nil {
 			return nil, err
 		}
 	}
@@ -567,8 +572,9 @@ func (s *server) watch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Accept refuses a request from a page on another site, which a
-	// browser shows in the Origin header.
-	conn, err := websocket.Accept(w, r, nil)
+	// browser shows in the Origin header: one that's neither this server's
+	// own host nor one of its other origins.
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: s.origins})
 	if err != nil {
 		return // Accept has answered
 	}

@@ -47,9 +47,15 @@ type liveServer struct {
 // are much shorter than a browser stays connected.
 func startLive(t *testing.T) *liveServer {
 	t.Helper()
+	return startLiveWith(t, Options{})
+}
+
+// startLiveWith runs the API on a real server, as startLive does, with opt.
+func startLiveWith(t *testing.T, opt Options) *liveServer {
+	t.Helper()
 	hub := live.NewHub(nil, nil)
 	logs := &lockedBuffer{}
-	h, err := New(store.NewMemory(), hub, slog.New(slog.NewTextHandler(logs, nil)), Options{})
+	h, err := New(store.NewMemory(), hub, slog.New(slog.NewTextHandler(logs, nil)), opt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,6 +213,31 @@ func TestWhoCanWatch(t *testing.T) {
 	}
 	if code := s.send("GET", "/api/groups/"+g.ID+"/live", "", nil, nil); code != http.StatusUpgradeRequired {
 		t.Errorf("a plain GET: %d, want 426", code)
+	}
+}
+
+// Behind a proxy with a domain of its own, the server is asked for by its
+// host's name, but the page is from that domain: one of its other origins.
+// A page from there may watch, by that scheme only, and still no other.
+func TestPagesFromTheOtherOriginsCanWatch(t *testing.T) {
+	s := startLiveWith(t, Options{Origins: []string{"https://eranos.example"}})
+	g := s.group("Jay")
+
+	for origin, ok := range map[string]bool{
+		"https://eranos.example":              true,
+		s.url:                                 true,
+		"http://eranos.example":               false,
+		"https://evil.example":                false,
+		"https://eranos.example.evil.example": false,
+		"https://eranos.example:8443":         false,
+	} {
+		_, res, err := s.watch(g.ID, http.Header{"Origin": {origin}})
+		if ok && err != nil {
+			t.Errorf("from %s: %v, want it accepted", origin, err)
+		}
+		if !ok && (err == nil || res == nil || res.StatusCode != 403) {
+			t.Errorf("from %s: %v, want 403", origin, err)
+		}
 	}
 }
 

@@ -18,30 +18,34 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strings"
 )
 
 // Register adds the app's routes to mux. app holds the files Vite built:
 // index.html at the top, and files named by their contents under assets/.
-func Register(mux *http.ServeMux, app fs.FS) error {
+// origins are the other addresses the app is reached at, as ParseOrigins
+// gives them, whose pages may talk to the server too.
+func Register(mux *http.ServeMux, app fs.FS, origins []string) error {
 	if _, err := fs.Stat(app, "index.html"); err != nil {
 		return fmt.Errorf("the web app has no index.html: %w", err)
 	}
+	f := files{app, sockets(origins)}
 	// The page names the assets of the build it came with, so the browser
 	// must check for a new one every time.
 	page := func(w http.ResponseWriter, r *http.Request) {
-		serve(w, r, app, "index.html", "no-cache")
+		f.serve(w, r, "index.html", "no-cache")
 	}
 	mux.HandleFunc("GET /{$}", page)
 	mux.HandleFunc("GET /g/{group}", page)
 	// Vite puts a hash of each file's contents in its name, so a name never
 	// changes contents, and the browser can keep it for a year.
 	mux.HandleFunc("GET /assets/{file...}", func(w http.ResponseWriter, r *http.Request) {
-		serve(w, r, app, "assets/"+r.PathValue("file"), "public, max-age=31536000, immutable")
+		f.serve(w, r, "assets/"+r.PathValue("file"), "public, max-age=31536000, immutable")
 	})
 	// The service worker, which shows reminders, keeps its name too, and
 	// the browser must check for a new one each time, as for the page.
 	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {
-		serve(w, r, app, "sw.js", "no-cache")
+		f.serve(w, r, "sw.js", "no-cache")
 	})
 	// Files from Vite's public folder, such as the icon, keep their names.
 	mux.HandleFunc("GET /{file}", func(w http.ResponseWriter, r *http.Request) {
@@ -49,9 +53,51 @@ func Register(mux *http.ServeMux, app fs.FS) error {
 			page(w, r)
 			return
 		}
-		serve(w, r, app, r.PathValue("file"), "public, max-age=3600")
+		f.serve(w, r, r.PathValue("file"), "public, max-age=3600")
 	})
-	return groupManifests(mux, app)
+	return f.groupManifests(mux)
+}
+
+// ParseOrigins reads the other addresses the app is reached at, such as
+// "https://eranos.example": a domain of its own, in front of the one its
+// host gives it. Each is http or https and a plain host, perhaps with a
+// port, and they're separated by commas. It gives them back in lower case,
+// as a browser names a page's site in Origin.
+func ParseOrigins(list string) ([]string, error) {
+	var origins []string
+	for o := range strings.SplitSeq(list, ",") {
+		o = strings.TrimSpace(o)
+		if o == "" {
+			continue
+		}
+		u, err := url.Parse(strings.ToLower(o))
+		if err != nil || u.Scheme != "http" && u.Scheme != "https" || !plainHost.MatchString(u.Host) ||
+			u.User != nil || u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return nil, fmt.Errorf("%q isn't an origin, such as https://eranos.example", o)
+		}
+		origins = append(origins, u.Scheme+"://"+u.Host)
+	}
+	return origins, nil
+}
+
+// sockets gives the WebSocket addresses of origins, for the policy.
+func sockets(origins []string) string {
+	var b strings.Builder
+	for _, o := range origins {
+		if host, ok := strings.CutPrefix(o, "https://"); ok {
+			b.WriteString(" wss://" + host)
+		} else if host, ok := strings.CutPrefix(o, "http://"); ok {
+			b.WriteString(" ws://" + host)
+		}
+	}
+	return b.String()
+}
+
+// files serves the app's files, each with the headers it needs.
+type files struct {
+	app fs.FS
+	// sockets are the WebSocket addresses of the app's other origins.
+	sockets string
 }
 
 // groupManifests gives each group's page a web app manifest of its own,
@@ -59,8 +105,8 @@ func Register(mux *http.ServeMux, app fs.FS) error {
 // opens the group. The app's own manifest starts at the home page, which
 // lists the groups this browser has opened: but an iPhone keeps a home
 // screen app's storage apart from Safari's, so there it would list none.
-func groupManifests(mux *http.ServeMux, app fs.FS) error {
-	b, err := fs.ReadFile(app, "manifest.webmanifest")
+func (f files) groupManifests(mux *http.ServeMux) error {
+	b, err := fs.ReadFile(f.app, "manifest.webmanifest")
 	if err != nil {
 		return nil // an app without a manifest can't be installed
 	}
@@ -79,7 +125,7 @@ func groupManifests(mux *http.ServeMux, app fs.FS) error {
 			return
 		}
 		h := w.Header()
-		secure(h, r)
+		f.secure(h, r)
 		h.Set("Content-Type", types[".webmanifest"])
 		h.Set("Cache-Control", "no-cache")
 		w.Write(b)
@@ -88,20 +134,23 @@ func groupManifests(mux *http.ServeMux, app fs.FS) error {
 }
 
 // secure sets the headers every response from the app goes out with.
-func secure(h http.Header, r *http.Request) {
-	h.Set("Content-Security-Policy", policy(r.Host))
+func (f files) secure(h http.Header, r *http.Request) {
+	h.Set("Content-Security-Policy", policy(r.Host, f.sockets))
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
 }
 
 // policy lets a page load and talk to nothing but this server, at host.
 // 'self' takes in a WebSocket to the same host, but Safari hasn't always
-// agreed, so the host is named for that too, when it's a plain one.
-func policy(host string) string {
+// agreed, so the host is named for that too, when it's a plain one. Behind
+// a proxy with a domain of its own, host is the one the proxy asked for,
+// not the page's, so sockets name the page's: the app's other origins.
+func policy(host, sockets string) string {
 	connect := "'self'"
 	if plainHost.MatchString(host) {
 		connect += " ws://" + host + " wss://" + host
 	}
+	connect += sockets
 	return "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
 		"connect-src " + connect + "; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 }
@@ -126,30 +175,30 @@ var types = map[string]string{
 	".txt":         "text/plain; charset=utf-8",
 }
 
-// serve sends one file from app, or 404 when there's no file by that name.
-// It never lists a folder, and a 404 is never cached.
-func serve(w http.ResponseWriter, r *http.Request, app fs.FS, name, cache string) {
+// serve sends one file from the app, or 404 when there's no file by that
+// name. It never lists a folder, and a 404 is never cached.
+func (f files) serve(w http.ResponseWriter, r *http.Request, name, cache string) {
 	h := w.Header()
-	secure(h, r)
+	f.secure(h, r)
 
 	if !fs.ValidPath(name) {
 		http.NotFound(w, r)
 		return
 	}
-	f, err := app.Open(name)
+	file, err := f.app.Open(name)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	defer f.Close()
-	info, err := f.Stat()
+	defer file.Close()
+	info, err := file.Stat()
 	if err != nil || info.IsDir() {
 		http.NotFound(w, r)
 		return
 	}
-	content, ok := f.(io.ReadSeeker)
+	content, ok := file.(io.ReadSeeker)
 	if !ok {
-		b, err := io.ReadAll(f)
+		b, err := io.ReadAll(file)
 		if err != nil {
 			http.Error(w, "the file couldn't be read", http.StatusInternalServerError)
 			return

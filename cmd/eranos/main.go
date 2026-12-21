@@ -11,6 +11,10 @@
 // With ERANOS_WEB_DIR set to the folder of the web app's build (web/dist),
 // it serves the app too. Without it, it serves the API alone.
 //
+// With ERANOS_ORIGINS set, such as "https://eranos.example", the app is
+// reached at those addresses too, separated by commas: through a proxy with
+// a domain of its own, say. Pages from them may then watch a group live.
+//
 // With ERANOS_REDIS_URL set, such as "redis://127.0.0.1:6379/0", it passes
 // news of changes to the other servers through Redis, so the browsers
 // watching a group hear of a change saved through any server. Without it,
@@ -46,6 +50,7 @@ import (
 	"github.com/Silentt9879/eranos/internal/live"
 	"github.com/Silentt9879/eranos/internal/metrics"
 	"github.com/Silentt9879/eranos/internal/store"
+	"github.com/Silentt9879/eranos/internal/web"
 )
 
 func main() {
@@ -66,6 +71,11 @@ func main() {
 		app, webApp = os.DirFS(dir), dir
 	}
 
+	origins, err := web.ParseOrigins(os.Getenv("ERANOS_ORIGINS"))
+	if err != nil {
+		log.Error("ERANOS_ORIGINS must list the app's other addresses, separated by commas", "err", err)
+		os.Exit(1)
+	}
 	reminders, err := strconv.ParseBool(cmp.Or(os.Getenv("ERANOS_REMINDERS"), "false"))
 	if err != nil {
 		log.Error("ERANOS_REMINDERS must be true or false")
@@ -99,7 +109,7 @@ func main() {
 		}
 	}()
 
-	handler, err := api.New(st, hub, log, api.Options{App: app, Reminders: reminders, Metrics: api.NewMetrics(reg)})
+	handler, err := api.New(st, hub, log, api.Options{App: app, Reminders: reminders, Metrics: api.NewMetrics(reg), Origins: origins})
 	if err != nil {
 		log.Error("serving the web app", "err", err)
 		os.Exit(1)
@@ -138,7 +148,7 @@ func main() {
 		}
 	}()
 
-	log.Info("listening", "url", "http://"+addr, "storage", storage, "web", webApp, "live", news, "reminders", reminders, "metrics", metricsAt)
+	log.Info("listening", "url", "http://"+addr, "storage", storage, "web", webApp, "also_at", origins, "live", news, "reminders", reminders, "metrics", metricsAt)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Error("server stopped", "err", err)
 		os.Exit(1)

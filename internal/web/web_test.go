@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -23,7 +24,7 @@ var app = fstest.MapFS{
 func newMux(t *testing.T) *http.ServeMux {
 	t.Helper()
 	mux := http.NewServeMux()
-	if err := Register(mux, app); err != nil {
+	if err := Register(mux, app, nil); err != nil {
 		t.Fatal(err)
 	}
 	return mux
@@ -93,6 +94,59 @@ func TestTheHostCantChangeThePolicy(t *testing.T) {
 		csp := rec.Header().Get("Content-Security-Policy")
 		if !strings.Contains(csp, want) || strings.Count(csp, ";") != 8 {
 			t.Errorf("for %q: %q, want %q", host, csp, want)
+		}
+	}
+}
+
+// Behind a proxy with a domain of its own, the page is at that domain, so
+// the policy names it for the WebSocket, by its scheme.
+func TestThePolicyNamesTheOtherOrigins(t *testing.T) {
+	mux := http.NewServeMux()
+	if err := Register(mux, app, []string{"https://eranos.example", "http://127.0.0.1:8787"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/", "/g/7KQ2M4ZB5XWJ3N8RFT6HPVDCYA", "/g/7KQ2M4ZB5XWJ3N8RFT6HPVDCYA/manifest.webmanifest"} {
+		csp := get(mux, path).Header().Get("Content-Security-Policy")
+		want := "connect-src 'self' ws://example.com wss://example.com wss://eranos.example ws://127.0.0.1:8787;"
+		if !strings.Contains(csp, want) || strings.Count(csp, ";") != 8 {
+			t.Errorf("%s: %q, want %q", path, csp, want)
+		}
+	}
+}
+
+// The other origins are checked as the server starts, so that nothing in
+// them can change the policy's meaning, and they're compared as browsers
+// send them.
+func TestParseOrigins(t *testing.T) {
+	for list, want := range map[string][]string{
+		"":                           nil,
+		" , ":                        nil,
+		"https://eranos.example":     {"https://eranos.example"},
+		",https://eranos.example, ,": {"https://eranos.example"},
+		"HTTPS://Eranos.Example/, http://127.0.0.1:8787": {"https://eranos.example", "http://127.0.0.1:8787"},
+	} {
+		got, err := ParseOrigins(list)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("ParseOrigins(%q) = %q, %v; want %q", list, got, err, want)
+		}
+	}
+	for _, list := range []string{
+		"eranos.example",
+		"wss://eranos.example",
+		"https://",
+		"https://eranos.example/app",
+		"https://eranos.example?a",
+		"https://eranos.example?",
+		"https://eranos.example#a",
+		"https://me@eranos.example",
+		"https://*.example",
+		"https://[::1]:8080",
+		"https://eranos.example;script-src *",
+		"https://eranos.example wss://evil.example",
+		"https://eranos.example, evil.example",
+	} {
+		if got, err := ParseOrigins(list); err == nil {
+			t.Errorf("ParseOrigins(%q) = %q, want an error", list, got)
 		}
 	}
 }
@@ -201,13 +255,13 @@ func TestEachGroupHasItsOwnManifest(t *testing.T) {
 
 	// Without a manifest, nothing is installable, and there's no group one.
 	mux = http.NewServeMux()
-	if err := Register(mux, fstest.MapFS{"index.html": {}}); err != nil {
+	if err := Register(mux, fstest.MapFS{"index.html": {}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if rec := get(mux, "/g/7KQ2M4ZB5XWJ3N8RFT6HPVDCYA/manifest.webmanifest"); rec.Code != 404 {
 		t.Errorf("a group's manifest without the app's: %d, want 404", rec.Code)
 	}
-	if err := Register(http.NewServeMux(), fstest.MapFS{"index.html": {}, "manifest.webmanifest": {Data: []byte("{")}}); err == nil {
+	if err := Register(http.NewServeMux(), fstest.MapFS{"index.html": {}, "manifest.webmanifest": {Data: []byte("{")}}, nil); err == nil {
 		t.Error("a manifest that isn't JSON was accepted")
 	}
 }
@@ -222,7 +276,7 @@ func TestOnlyGet(t *testing.T) {
 }
 
 func TestNeedsAnIndex(t *testing.T) {
-	if err := Register(http.NewServeMux(), fstest.MapFS{"assets/a.js": {}}); err == nil {
+	if err := Register(http.NewServeMux(), fstest.MapFS{"assets/a.js": {}}, nil); err == nil {
 		t.Error("an app without index.html was accepted")
 	}
 }

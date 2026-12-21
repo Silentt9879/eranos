@@ -313,7 +313,8 @@ func TestBadChanges(t *testing.T) {
 func TestServesTheWebAppBesideTheAPI(t *testing.T) {
 	var logs bytes.Buffer
 	app := fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>Eranos</title>")}}
-	h, err := New(store.NewMemory(), live.NewHub(nil, nil), slog.New(slog.NewTextHandler(&logs, nil)), Options{App: app})
+	opt := Options{App: app, Origins: []string{"https://eranos.example"}}
+	h, err := New(store.NewMemory(), live.NewHub(nil, nil), slog.New(slog.NewTextHandler(&logs, nil)), opt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,6 +329,10 @@ func TestServesTheWebAppBesideTheAPI(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "<title>Eranos</title>") {
 			t.Errorf("%s: %d %q", path, rec.Code, rec.Body)
+		}
+		// A page at the app's other origin may watch the group live from there.
+		if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, " wss://eranos.example;") {
+			t.Errorf("%s: the policy doesn't name the other origin: %q", path, csp)
 		}
 	}
 	var e errorBody
