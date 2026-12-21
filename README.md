@@ -84,7 +84,7 @@ The code is in [`internal/remind`](internal/remind), [`internal/queue`](internal
 
 The code is in [`internal/metrics`](internal/metrics/metrics.go), with each package's own metrics beside its code. Prometheus's settings are in [`docker/prometheus.yml`](docker/prometheus.yml), and Grafana's, with its dashboard, in [`docker/grafana`](docker/grafana):
 
-![The Grafana dashboard during a few minutes of made-up traffic: about 60 requests a second, no server errors, 95% answered within 10 ms, the requests by route, and five browsers watching live](docs/screenshots/dashboard.png)
+![The top of the Grafana dashboard during a few minutes of made-up traffic: bursts of about 60 requests a second, no server errors, 95% answered within about 10 ms, the requests by route, and up to five browsers watching live](docs/screenshots/dashboard.png)
 
 - **The metrics have an address of their own.** With `ERANOS_METRICS_ADDR` set, the server and the worker serve `/metrics` there, apart from the app, so putting the app online doesn't put its metrics online. Under Compose they're served on Compose's own network only, and Prometheus collects them every 15 seconds, with how many reminders wait on each RabbitMQ queue, and how many workers take from it.
 - **No metric names a group or a person.** Requests are counted and timed by their route pattern, as the logs record them. So a group's ID never shows in the metrics, and the number of series stays the same however many groups there are. CI checks that the API's metrics hold neither the ID of the group it made nor that of anyone in it.
