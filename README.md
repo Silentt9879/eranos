@@ -8,7 +8,7 @@ In ancient Athens, an *eranos* (ἔρανος) was a meal where everyone paid th
 
 In a shared house, the rent, electricity, Wi-Fi and groceries get paid by whoever is home with a card. Who paid what lives in a WhatsApp group and in people's heads, nobody is quite sure what they owe, and settling up means someone sitting down with a spreadsheet. Eranos keeps one tab per house, made for phones: open the link, see what you owe, and add an expense in a few taps.
 
-**Live demo: [eranos-production.up.railway.app](https://eranos-production.up.railway.app)**. Tap **Try an example house** to look around as Jay, or start a group and open its link on a second phone, to see an expense reach it. It's on a free plan that sleeps when nobody is using it, so the first page can be slow to load, and it keeps everything in memory, so it forgets every group when it sleeps. Reminders, MySQL, Redis, RabbitMQ and the monitoring are in the [full setup](#running-it-locally), which runs with one command.
+**Live demo: [eranos.silentindustries.dev](https://eranos.silentindustries.dev)**. Tap **Try an example house** to look around as Jay, or start a group and open its link on a second phone, to see an expense reach it. It's on a free plan that sleeps when nobody is using it, so the first page can be slow to load, and it keeps everything in memory, so it forgets every group when it sleeps. Reminders, MySQL, Redis, RabbitMQ and the monitoring are in the [full setup](#running-it-locally), which runs with one command.
 
 ## Screenshots
 
@@ -111,11 +111,11 @@ The times at 300 phones are k6's, as the phones saw them. Those in the run to 2,
 
 ## How it's online
 
-The [live demo](https://eranos-production.up.railway.app) is the same Docker image, alone, on [Railway](https://railway.com)'s free plan, which needs no card. Railway builds it from the repo's Dockerfile.
+The [live demo](https://eranos.silentindustries.dev) is the same Docker image, alone, on [Railway](https://railway.com)'s free plan, which needs no card. Railway builds it from the repo's Dockerfile.
 
 - **Just the server.** There's no MySQL, Redis or RabbitMQ beside it, so it keeps the groups in memory, sends no reminders, and serves no metrics. Live updates work, as there's only the one server to pass the news to its browsers. The rest is in the [full setup](#running-it-locally).
 - **It sleeps.** On the free plan, a service sleeps 5 to 10 minutes after it last sent anything, and wakes on the next request, so the first page after that can take a while. Sleeping, or a new version going out, forgets every group: **Try an example house** makes one again in a moment.
-- **A domain of its own needs a proxy.** Railway's free plan gives a service only an address under `up.railway.app`. [`deploy/cloudflare-worker.js`](deploy/cloudflare-worker.js) is a Cloudflare Worker, also free, that answers for a domain of its own and passes each request on to Railway, WebSockets included. Railway, and so the server, then see each request come for Railway's address, not the page's. So `ERANOS_ORIGINS` names the page's: without it, the server would refuse the page's live updates, as coming from another site. The page also goes out marked `no-transform`, so that Cloudflare passes it on as it is, rather than adding its Web Analytics script, which would tell Cloudflare each page's address, and so each group's link.
+- **A domain of its own needs a proxy.** Railway's free plan gives a service only an address under `up.railway.app`. [`deploy/cloudflare-worker.js`](deploy/cloudflare-worker.js) is a Cloudflare Worker, also free, that answers for `eranos.silentindustries.dev` and passes each request on to Railway, WebSockets included. Railway, and so the server, then see each request come for Railway's address, not the page's. So `ERANOS_ORIGINS` names the page's: without it, the server would refuse the page's live updates, as coming from another site. The page also goes out marked `no-transform`, so that Cloudflare passes it on as it is, rather than adding its Web Analytics script, which would tell Cloudflare each page's address, and so each group's link.
 
 ## Tech stack
 
